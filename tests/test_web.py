@@ -434,7 +434,63 @@ def test_dndbeyond_link_parsing_and_reading():
     assert file.save_proficiencies == ["con", "str"] and "perception" in file.skill_proficiencies
     assert d["attacks"][0]["to_hit"]["total"] == 3 + 3 + 1 and d["attacks"][0]["text"] == "1d8+4 slashing"
     assert file.currency["gp"] == 120 and "Extra Attack" in file.features and "Indomitable" not in file.features
-    assert leftover and "limited uses" in leftover[-1]
+    assert {r.name: r.max for r in file.resources} == {"Hit Dice (d10)": 5}
+
+
+def _ddb_spell(name, level, **extra):
+    return {"prepared": False, "alwaysPrepared": False, "limitedUse": None, "componentId": 0, **extra, "definition": {
+        "id": hash(name) % 10_000, "name": name, "level": level, "school": "Enchantment",
+        "activation": {"activationTime": 1, "activationType": 4 if name == "Shield" else 1},
+        "castingTimeDescription": "which you take when you are hit" if name == "Shield" else "",
+        "range": {"origin": "Ranged", "rangeValue": 90, "aoeType": "Sphere", "aoeValue": 20},
+        "duration": {"durationInterval": 1, "durationUnit": "Minute", "durationType": "Concentration"},
+        "components": [1, 2, 3], "componentsDescription": "a pinch of sand",
+        "concentration": True, "ritual": False,
+        "description": "<p>Roll <strong>5d8</strong>.</p>\r\n<p><em>At Higher Levels.</em> More &amp; more:</p><ul><li>one</li></ul>"}}
+
+
+def test_dndbeyond_spells_slots_and_uses():
+    """A sorcerer knows their spells: D&D Beyond leaves them all unprepared, yet every one is ready to cast."""
+    from campaign import dndbeyond
+
+    data = dndbeyond.parse(DDB.read_text())
+    sorcerer = {"id": 77, "level": 7, "hitDiceUsed": 4, "definition": {
+        "name": "Sorcerer", "hitDice": 6, "spellCastingAbilityId": 6, "spellRules": {
+            "levelSpellKnownMaxes": [0, 2, 3, 4, 5, 6, 7, 8], "levelPreparedSpellMaxes": [],
+            "levelSpellSlots": [[0] * 9, [2], [3], [4, 2], [4, 3], [4, 3, 2], [4, 3, 3], [4, 3, 3, 1]]}},
+        "classFeatures": []}
+    data |= {
+        "classes": [sorcerer],
+        "classSpells": [{"characterClassId": 77, "spells": [_ddb_spell("Fire Bolt", 0), _ddb_spell("Sleep", 1),
+                                                            _ddb_spell("Shield", 1)]}],
+        "spells": {"race": [_ddb_spell("Enthrall", 2, componentId=555, limitedUse={
+            "maxUses": 1, "numberUsed": 1, "resetType": 2})], "class": [], "item": [], "feat": []},
+        "race": data["race"] | {"racialTraits": [{"definition": {"id": 555, "name": "Siren Song"}}]},
+        "spellSlots": [{"level": 1, "used": 2, "available": 0}],
+        "actions": {"class": [{"name": "Sorcery Points", "limitedUse": {"maxUses": 7, "numberUsed": 3, "resetType": 2}}]},
+    }
+    file, _ = dndbeyond.to_file(data)
+    spells = {s.name: s for s in file.spells}
+    assert all(s.prepared for s in file.spells)
+    sleep = spells["Sleep"]
+    assert (sleep.casting_time, sleep.range, sleep.components, sleep.duration, sleep.concentration) == (
+        "1 action", "90 feet (20-foot sphere)", "V, S, M (a pinch of sand)", "1 minute", True)
+    assert sleep.description == "Roll 5d8.\n\nAt Higher Levels. More & more:\n\n- one"
+    assert spells["Shield"].casting_time == "1 reaction, which you take when you are hit"
+    assert (spells["Enthrall"].source, spells["Enthrall"].spends) == ("Siren Song", "Enthrall")
+    resources = {r.name: (r.max, r.used, r.recharge) for r in file.resources}
+    assert resources == {
+        "Spell slots (1st)": (4, 2, "long rest"), "Spell slots (2nd)": (3, 0, "long rest"),
+        "Spell slots (3rd)": (3, 0, "long rest"), "Spell slots (4th)": (1, 0, "long rest"),
+        "Hit Dice (d6)": (7, 4, "long rest"), "Enthrall": (1, 1, "long rest"), "Sorcery Points": (7, 3, "long rest")}
+
+    # A cleric prepares: D&D Beyond's flags are what's ready (cantrips always are).
+    cleric = {**sorcerer, "definition": {**sorcerer["definition"], "name": "Cleric", "spellRules": {
+        **sorcerer["definition"]["spellRules"], "levelSpellKnownMaxes": [], "levelPreparedSpellMaxes": []}}}
+    data["classes"] = [cleric]
+    data["classSpells"][0]["spells"][2]["prepared"] = True
+    file, _ = dndbeyond.to_file(data)
+    assert {s.name: s.prepared for s in file.spells if not s.source} == {"Fire Bolt": True, "Sleep": False, "Shield": True}
 
 
 def test_a_sheet_mirrored_from_dndbeyond(client, monkeypatch):
