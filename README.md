@@ -111,11 +111,14 @@ uv run campaign web            # http://127.0.0.1:8765
   with Adv/Dis toggles. Every roll is remembered on that device, per
   character (the latest 100): the tray shows the recent ones, the Notes
   tab the rest. The screen stays on while it's open. On a phone it can be installed as
-  an app (Chrome offers it, and the Characters page shows an Install
+  an app (Chrome offers it, and the campaign page shows an Install
   button when it can). Installed, it opens without the browser's bars; in
   a browser tab, the sheet's full-screen button hides them. Either way the
-  site's top bar gives way to a ‹ back to the list.
-- **Campaigns**: create DM or player campaigns. A campaign's header has a
+  site's top bar gives way to a ‹ back to the party.
+- **Campaigns**: the app opens on the campaign you were in last on that
+  device, named in the top bar; tapping the name goes to your campaigns
+  (each with your characters in it) to switch, or to create a DM or
+  player campaign. A campaign's header has a
   search box that finds any person, monster, place or thing by name as you
   type (**/** or **Ctrl-K** from anywhere). Then the tabs:
   - **Ask**: chat with the campaign assistant. Answers stream in as
@@ -241,8 +244,9 @@ localhost without it, unless you pass `--no-auth`. With sign-in on:
   Renaming the sheet renames the entry and keeps the old name as an alias.
   Taking a character to another campaign (a sequel, a one-shot) copies it
   with **Copy to campaign…**: the copy changes on its own and links back
-  to the original. The top-level **Characters** page lists yours across
-  campaigns.
+  to the original. A new character is made on the Party tab, under
+  **+ Add a character**: by name, from a JSON sheet, from a scan or PDF
+  of a paper one, or copied from another of your campaigns.
 - **Sheet numbers are worked out from their parts**, so they follow the
   character: raise Strength and every Strength attack, check and save
   goes up; level up and everything proficient does. An attack is its

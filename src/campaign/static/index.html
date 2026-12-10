@@ -16,10 +16,9 @@
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="#/characters" aria-label="Campaign"><img src="/static/icons/icon.svg" alt=""><span class="brand-name">Campaign</span></a>
+    <a class="brand" href="#/" aria-label="Campaign"><img src="/static/icons/icon.svg" alt=""></a>
+    <a id="switch" class="switch" href="#/campaigns" title="Your campaigns"><span id="switch-name">Campaigns</span><span class="caret" aria-hidden="true">▾</span></a>
     <nav>
-      <a href="#/characters" data-nav="characters">Characters</a>
-      <a href="#/campaigns" data-nav="campaigns">Campaigns</a>
       <a href="#/admin" data-nav="admin" id="admin-link" hidden>Admin</a>
     </nav>
     <form id="account" method="post" action="/auth/logout" hidden>

@@ -133,7 +133,8 @@ export class PlayView extends SheetView {
     const level = hp.current === 0 ? "down" : pct <= 25 ? "low" : pct <= 50 ? "mid" : "ok";
     this.head.replaceChildren(...[
       h("div.play-title",
-        h("a.play-back", { href: "#/characters", title: "Characters", "aria-label": "Back to characters" }, "‹"),
+        h("a.play-back", { href: `#/campaigns/${this.campaign.slug}/party`, title: this.campaign.name,
+          "aria-label": `Back to ${this.campaign.name}` }, "‹"),
         h("div.play-name",
           h("strong", s.name),
           h("span.muted", [s.species, classes].filter(Boolean).join(" · ") || `Level ${d.level}`)),
