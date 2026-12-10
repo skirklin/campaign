@@ -173,9 +173,11 @@ uv run campaign web            # http://127.0.0.1:8765
     device carries on, until **End the fight**. Encounters are private to
     whoever they were made for, like conversations.
   - **Sessions**: the campaign's timeline, newest first: each session
-    (recaps of past play numbered among them) opens to its recap and what
-    happened in it (the journal, linked to the people, places and things
-    involved). Then **Add to a session**: paste or upload anything about
+    (recaps of past play numbered among them) with the start of its recap,
+    a tap from its page: the recap, what happened (the journal, linked to
+    the people, places and things involved), what it changed in the world,
+    and the uploads it was read from, with older and newer sessions a tap
+    away. Then **Add to a session**: paste or upload anything about
     what happened in one (a transcript, your notes, a player's recap, a
     recording) and say which session: a new one, with the date it was
     played, or one already recorded, which it **adds to**. The assistant
@@ -185,12 +187,12 @@ uv run campaign web            # http://127.0.0.1:8765
     reading. **Nothing in the campaign changes until the DM says so:** the
     ingest comes back as the changes it would make (each fact with whose it
     is and what it sets, each journal line, each item) and a draft recap, to
-    untick, reword and **Apply**, or **Discard**. Each session lists the
+    untick, reword and **Apply**, or **Discard**. A session's page lists the
     uploads it was **read from**, each with its own **Revert**: that takes
     back what the upload recorded, and its text, and leaves the session's
     other uploads alone (the recap goes back to what it was, if it was the
     latest). Background, lore and plans aren't something that happened in a
-    session: they go under Reference.
+    session: they go under World, as books and notes.
     **From Pixel Recorder** (or any app that shares text): install Campaign on
     the phone (Chrome ⋮ → Add to Home screen → Install), then in Recorder
     touch and hold a recording → Share → Transcript (.txt) → Campaign. It
@@ -203,14 +205,15 @@ uv run campaign web            # http://127.0.0.1:8765
     and name the speakers: the ingest reads them.
     An ingest is a [job](#background-jobs): it continues with the page
     closed and survives restarts and deploys.
-  - **Reference**: the books and notes, then **Add a book or notes** to
-    upload module PDFs and notes. Each is **read** once (the digest,
-    below), with what reading it costs asked first. Mark them DM-only (or
-    switch one to Everyone later: players then see its text and what the
-    world took from it), and search the text directly.
-  - **World state**: every person, place, item and quest, from the book and
+  - **World**: every person, place, item and quest, from the book and
     from play, with their current status and location. Filter it to what
-    the table has touched. Each entry opens to a page with:
+    the table has touched. Above them, folded away, **Books and notes**:
+    the books and notes, then **Add a book or notes** to upload module
+    PDFs and notes. Each is **read** once (the digest, below), with what
+    reading it costs asked first. Mark them DM-only (or switch one to
+    Everyone later: players then see its text and what the world took
+    from it), and search the text directly. Each entry in the world opens
+    to a page with:
     - what's true now, what's no longer true, and rumors, each with its
       session range and source;
     - an "as of session N" slider;
@@ -225,7 +228,7 @@ localhost without it, unless you pass `--no-auth`. With sign-in on:
 
 - **Campaigns are shared by invite link.** Each member is a DM (sees
   everything) or a player (sees only what the party knows), with owner,
-  editor or viewer access. A campaign's **Members** tab manages this:
+  editor or viewer access. A campaign's **Members** page (the link by its name) manages this:
   owners change anyone's role and access, their own included (making
   someone else the DM, or playing in a campaign they set up), but a
   campaign always keeps at least one owner.

@@ -316,10 +316,10 @@ a.card:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)
   transition: color .15s, border-color .15s;
 }
 .tabs a:hover { color: var(--text); }
-/* On a phone every tab stays in sight, on a second line if need be, rather than scrolling off. */
+/* Few enough to fit one row on a phone; a narrow one scrolls them rather than wrapping. */
 @media (max-width: 640px) {
-  .tabs { flex-wrap: wrap; overflow: visible; row-gap: 0; }
-  .tabs a { padding: .45rem .6rem; }
+  .tabs { gap: 0; }
+  .tabs a { padding: .45rem .55rem; }
 }
 .tabs a.active { color: var(--accent); border-bottom-color: var(--accent); }
 .tab-body > div > * + * { margin-top: 1rem; }
@@ -1085,6 +1085,8 @@ body:has(.chat-form) #toast { bottom: calc(6.5rem + env(safe-area-inset-bottom))
 .as-of-title { color: var(--muted); white-space: nowrap; }
 /* Find anything by name, from the campaign's header. */
 .campaign-head { flex-wrap: wrap; }
+.head-link { font-size: .9rem; color: var(--muted); }
+.head-link.active { color: var(--accent); }
 .quick-find { position: relative; width: min(22rem, 100%); }
 .quick-find-input { width: 100%; padding: .4rem .7rem; border-radius: 999px; }
 .quick-find-results {
@@ -1106,7 +1108,6 @@ body:has(.chat-form) #toast { bottom: calc(6.5rem + env(safe-area-inset-bottom))
 .home-item p { margin: .15rem 0 0; color: var(--muted); }
 @media (max-width: 640px) { .home-item { grid-template-columns: 1fr; gap: 0; } }
 .field[hidden] { display: none; }
-.session-uploads h3 { font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: .8rem 0 .2rem; }
 .session-uploads ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: .3rem; }
 .session-uploads li { display: flex; align-items: center; gap: .3rem; flex-wrap: wrap; }
 .session-uploads li button { margin-left: auto; padding: .15rem .6rem; }
@@ -1363,4 +1364,19 @@ a.wiki:hover { color: var(--accent); text-decoration-color: currentColor; }
 ol.journal { margin: .2rem 0; padding-left: 1.3rem; }
 ol.journal li { padding: .15rem 0; }
 .session-page { display: flex; flex-direction: column; gap: .8rem; }
+.session-pager { display: flex; justify-content: space-between; gap: 1rem; font-size: .9rem; }
+.session-pager a:last-child { text-align: right; }
+/* The sessions list: each a link to its page, with the start of its recap. */
+a.session-link { display: block; color: inherit; text-decoration: none; padding-top: .7rem; padding-bottom: .7rem; }
+a.session-link:hover { border-color: var(--accent); }
+.session-link-head { display: flex; gap: .5rem; align-items: baseline; }
+.session-link-head > .muted { margin-left: auto; white-space: nowrap; }
+.session-gist { margin: .3rem 0 0; font-size: .88rem; color: var(--muted);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+details.books > summary { cursor: pointer; list-style: none; }
+details.books > summary::-webkit-details-marker { display: none; }
+details.books > summary h2 { display: inline; margin: 0; }
+details.books > summary::after { content: " ▸"; color: var(--muted); }
+details.books[open] > summary::after { content: " ▾"; }
+details.books[open] > summary { margin-bottom: .6rem; }
 .price-row { display: grid; grid-template-columns: 1fr 5rem; gap: .4rem; }
