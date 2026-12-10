@@ -1,7 +1,7 @@
 // Campaign list, and per-campaign tabs for ingesting sessions and reference
 // material and browsing what the assistant has recorded.
 
-import { api, h, toast, enc, whoami, canEdit, live, streamPost, sessionNames, checkClaude, busy } from "./util.js";
+import { api, h, toast, enc, whoami, canEdit, live, streamPost, sessionNames, checkClaude, busy, installBanner } from "./util.js";
 import { membersTab } from "./people.js";
 import { characterCard, newCharacterForm } from "./sheet.js";
 import { InventoryView } from "./inventory.js";
@@ -9,9 +9,12 @@ import { renderMarkdown, inline, statBlockFromData } from "./markdown.js";
 import { encounterFence, encountersTab } from "./encounter.js";
 import { nameLinks } from "./wiki.js";
 
+// Your campaigns, to switch between (the top bar's campaign name brings you here), each with your
+// characters in it; and a new one.
 export async function campaignList() {
-  const [campaigns, info, me] = await Promise.all([
-    api("GET", "/api/campaigns"), api("GET", "/api/info").catch(() => null), whoami()]);
+  const [campaigns, info, me, chars] = await Promise.all([
+    api("GET", "/api/campaigns"), api("GET", "/api/info").catch(() => null), whoami(), api("GET", "/api/characters")]);
+  const mine = (c) => chars.filter((x) => x.mine && x.campaign.slug === c.slug);
   const name = h("input", { placeholder: "Campaign name", required: true, "aria-label": "Campaign name" });
   const role = h("select", { "aria-label": "Your role" },
     h("option", { value: "dm" }, "I'm the DM"), h("option", { value: "player" }, "I'm a player"));
@@ -25,12 +28,14 @@ export async function campaignList() {
     }
   };
   return h("section.page",
+    installBanner(),
     h("h1", "Campaigns"),
     h("div.cards",
-      campaigns.length === 0 && h("p.empty", "No campaigns yet."),
-      campaigns.map((c) => h("a.card", { href: `#/campaigns/${c.slug}` },
+      campaigns.length === 0 && h("p.empty", "No campaigns yet. Create one, or ask your DM for an invite link."),
+      campaigns.map((c) => h("a.card.campaign-card", { href: `#/campaigns/${c.slug}` },
         h("strong", c.name),
-        h("span", h(`span.badge.${c.role}`, c.role === "dm" ? "DM" : "Player"), " ", c.access !== "owner" && h("span.badge", c.access)))),
+        h("span", h(`span.badge.${c.role}`, c.role === "dm" ? "DM" : "Player"), " ", c.access !== "owner" && h("span.badge", c.access)),
+        mine(c).length > 0 && h("span.muted.small", mine(c).map((x) => x.name).join(", ")))),
     ),
     h("form.inline-form", { onsubmit: create }, name, role, h("button.primary", { type: "submit" }, "Create")),
     h("p.muted.small", "In a player campaign the assistant never sees DM-only material or anything the party hasn't discovered."),
@@ -60,7 +65,8 @@ export async function campaignView(slug, tab, arg) {
     world: worldTab, members: membersTab }[tab] || askTab;
   render(c, me, arg).then((el) => body.replaceChildren(el), (err) => body.replaceChildren(h("p.empty", err.message)));
   return h("section.page",
-    h("div.page-head.campaign-head", h("h1", c.name), h(`span.badge.${c.role}`, c.role === "dm" ? "DM" : "Player"),
+    installBanner(),
+    h("div.page-head.campaign-head", h(`span.badge.${c.role}`, c.role === "dm" ? "DM" : "Player"),
       !canEdit(c) && h("span.badge", "view only"),
       !me.local && h(`a.head-link${tab === "members" ? ".active" : ""}`, { href: `#/campaigns/${slug}/members` }, "Members"),
       h("span.spacer"), quickFind(c)),
@@ -423,26 +429,27 @@ async function partyTab(c) {
   const elsewhere = mine.filter((x) => x.mine && x.campaign.slug !== c.slug);
   const pick = h("select", { "aria-label": "Character to copy" },
     elsewhere.map((x) => h("option", { value: x.id }, `${x.name} (${x.campaign.name})`)));
+  const copyForm = h("form.inline-form", {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      try {
+        const r = await api("POST", `/api/characters/${pick.value}/copy`, { campaign: c.slug });
+        location.hash = `#/characters/${r.id}`;
+      } catch (err) {
+        toast(err.message, true);
+      }
+    },
+  }, h("span.muted", "Or bring one of yours from another campaign (a separate copy):"), pick, h("button", { type: "submit" }, "Copy here"));
   const inventory = new InventoryView(c.slug);
   return h("div",
     cards,
-    h("div.inventory-wrap", inventory.el),
-    h("h2.section-title", "Add a character"),
-    newCharacterForm([], c),
-    scanForm(c, jobs),
     jobs.el,
-    elsewhere.length > 0 && h("form.inline-form", {
-      onsubmit: async (e) => {
-        e.preventDefault();
-        try {
-          const r = await api("POST", `/api/characters/${pick.value}/copy`, { campaign: c.slug });
-          location.hash = `#/characters/${r.id}`;
-        } catch (err) {
-          toast(err.message, true);
-        }
-      },
-    }, h("span.muted", "Or bring one of yours from another campaign:"), pick, h("button", { type: "submit" }, "Copy here")),
-    elsewhere.length > 0 && h("p.muted.small", "A copy is a separate sheet: changes here don't touch the original."),
+    h("details.add-panel", { open: party.length === 0 }, h("summary", "+ Add a character"),
+      h("div.add-character",
+        newCharacterForm(c),
+        scanForm(c, jobs),
+        elsewhere.length > 0 && copyForm)),
+    h("div.inventory-wrap", inventory.el),
   );
 }
 

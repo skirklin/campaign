@@ -1,9 +1,23 @@
-import { characterList, sheetView } from "./sheet.js";
+import { sheetView } from "./sheet.js";
 import { campaignList, campaignView, entityView, sessionView, sourceView } from "./campaigns.js";
 import { encounterView } from "./encounter.js";
 import { accountView, adminView } from "./admin.js";
 import { shareView, pendingShare } from "./share.js";
-import { whoami, checkClaude, toast } from "./util.js";
+import { whoami, checkClaude, toast, api, currentCampaign, inCampaign } from "./util.js";
+
+// Opening the app: the campaign you were in last, or your campaigns to pick one.
+async function home() {
+  const slug = currentCampaign();
+  const campaigns = slug ? await api("GET", "/api/campaigns") : [];
+  const c = campaigns.find((x) => x.slug === slug);
+  if (c) {
+    history.replaceState(null, "", `#/campaigns/${c.slug}`);  // its address, without another hashchange
+    inCampaign(c);
+    return campaignView(c.slug, "ask");
+  }
+  inCampaign(null);
+  return campaignList();
+}
 
 const routes = [
   [/^#\/characters\/(\d+)$/, (m) => sheetView(m[1]), "characters"],
@@ -17,22 +31,31 @@ const routes = [
   [/^#\/campaigns\/([^/]+)\/ask\/(\d+)$/, (m) => campaignView(m[1], "ask", m[2]), "campaigns"],
   [/^#\/campaigns\/([^/]+)(?:\/(\w+))?$/, (m) => campaignView(m[1], m[2] || "ask"), "campaigns"],
   [/^#\/campaigns\/?$/, () => campaignList(), "campaigns"],
-  [/^.*$/, () => characterList(), "characters"],
+  [/^.*$/, () => home(), "campaigns"],
 ];
 
 let current = 0;
 
+// A page in a campaign makes it the one you're in (a character's sheet does too, in sheet.js).
+async function remember(slug) {
+  const c = (await api("GET", "/api/campaigns").catch(() => [])).find((x) => x.slug === slug);
+  if (c) inCampaign(c);
+}
+
 async function route() {
-  const hash = location.hash || "#/characters";
+  const hash = location.hash;
   const view = document.getElementById("view");
   const token = ++current;
   for (const [re, render, nav] of routes) {
     const m = hash.match(re);
     if (!m) continue;
     document.querySelectorAll("[data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === nav));
+    document.getElementById("switch").classList.toggle("active", /^#\/campaigns\/?$/.test(hash));
     try {
       const el = await render(m);
       if (token === current) view.replaceChildren(el);
+      const slug = hash.match(/^#\/campaigns\/([^/]+)\//)?.[1] || hash.match(/^#\/campaigns\/([^/]+)$/)?.[1];
+      if (slug && token === current) remember(slug);
     } catch (err) {
       if (token === current) view.replaceChildren(Object.assign(document.createElement("p"), { className: "empty", textContent: err.message }));
     }

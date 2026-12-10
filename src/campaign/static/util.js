@@ -281,6 +281,27 @@ window.addEventListener("appinstalled", () => {
   document.dispatchEvent(new Event("installable"));
 });
 
+// The campaign you're in: remembered on this device, so the app opens on it, and named in the
+// top bar, where tapping it goes to your campaigns to switch.
+const CURRENT_KEY = "campaign.current";
+
+export function currentCampaign() {
+  try {
+    return localStorage.getItem(CURRENT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function inCampaign(c) {
+  try {
+    if (c) localStorage.setItem(CURRENT_KEY, c.slug);
+    else localStorage.removeItem(CURRENT_KEY);
+  } catch { /* not remembered */ }
+  const name = document.getElementById("switch-name");
+  if (name) name.textContent = c ? c.name : "Campaigns";
+}
+
 export function installBanner() {
   const dismissed = () => { try { return localStorage.getItem("install-dismissed") === "1"; } catch { return false; } };
   const el = h("div.install-banner", { hidden: true },

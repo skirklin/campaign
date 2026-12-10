@@ -10,7 +10,7 @@
 // That's Edit mode. Play mode (play.js) is the same sheet laid out for the
 // table; the sheet opens in whichever this device used last.
 
-import { api, h, toast, sign, getPath, setPath, debounce, installBanner, sessionNames, busy } from "./util.js";
+import { api, h, toast, sign, getPath, setPath, debounce, sessionNames, busy, inCampaign } from "./util.js";
 import { InventoryView } from "./inventory.js";
 
 export const ABILITIES = ["str", "dex", "con", "int", "wis", "cha"];
@@ -49,35 +49,6 @@ const ATTACK_OPTION_PRESETS = {
   "Blank": {},
 };
 
-// A character lives in exactly one campaign. This page is a view across them:
-// your characters, grouped by campaign, and the rest of each of your parties.
-export async function characterList() {
-  const [chars, campaigns] = await Promise.all([api("GET", "/api/characters"), api("GET", "/api/campaigns")]);
-  const byCampaign = (list) => {
-    const groups = new Map();
-    for (const c of list) {
-      if (!groups.has(c.campaign.slug)) groups.set(c.campaign.slug, { campaign: c.campaign, chars: [] });
-      groups.get(c.campaign.slug).chars.push(c);
-    }
-    return [...groups.values()].map((g) => h("div.char-group",
-      h("h3", h("a", { href: `#/campaigns/${g.campaign.slug}/party` }, g.campaign.name)),
-      h("div.cards", g.chars.map((c) => characterCard(c)))));
-  };
-  const mine = chars.filter((c) => c.mine);
-  const others = chars.filter((c) => !c.mine);
-  return h("section.page",
-    installBanner(),
-    h("h1", "Characters"),
-    mine.length === 0 && h("p.empty", campaigns.length
-      ? "No characters yet. Create one in a campaign, or import a JSON sheet."
-      : ["A character belongs to a campaign. ", h("a", { href: "#/campaigns" }, "Create or join one"), " first."]),
-    byCampaign(mine),
-    campaigns.length > 0 && newCharacterForm(campaigns),
-    others.length > 0 && h("h2.section-title", "The rest of your parties"),
-    byCampaign(others),
-  );
-}
-
 export function characterCard(c) {
   if (!c.in_app) {
     return h("a.card.char-card.elsewhere", { href: `#/characters/${c.id}` },
@@ -102,16 +73,14 @@ function sheetPlace(url) {
   }
 }
 
-// Create or import a character: into `campaign` if given, else one picked from `campaigns`. A character
-// can keep their sheet elsewhere (D&D Beyond, paper): then the app tracks what they carry, not the sheet.
-export function newCharacterForm(campaigns, campaign = null) {
+// Create or import a character in `campaign`. A character can keep their sheet elsewhere (D&D Beyond,
+// paper): then the app tracks what they carry, not the sheet.
+export function newCharacterForm(campaign) {
   const nameInput = h("input", { placeholder: "New character name", required: true, "aria-label": "Character name" });
   const urlInput = h("input", { type: "url", placeholder: "Link to their sheet (optional), e.g. on D&D Beyond",
     "aria-label": "Link to their sheet", hidden: true });
   const elsewhere = h("input", { type: "checkbox", onchange: () => (urlInput.hidden = !elsewhere.checked) });
-  const pick = !campaign && h("select", { "aria-label": "Campaign", required: true },
-    campaigns.map((c) => h("option", { value: c.slug }, c.name)));
-  const slug = () => campaign?.slug || pick.value;
+  const slug = () => campaign.slug;
   const open = (r) => (location.hash = `#/characters/${r.id}`);
   const fileInput = h("input", {
     type: "file", accept: ".json,application/json", hidden: true,
@@ -136,7 +105,7 @@ export function newCharacterForm(campaigns, campaign = null) {
         toast(err.message, true);
       }
     },
-  }, nameInput, pick || "", h("button.primary", { type: "submit" }, "Create"),
+  }, nameInput, h("button.primary", { type: "submit" }, "Create"),
     h("button", { type: "button", onclick: () => fileInput.click() }, "Import JSON…"), fileInput,
     h("label.mini.elsewhere-toggle", elsewhere, "Their sheet is kept elsewhere (D&D Beyond, paper)"), urlInput);
 }
@@ -152,6 +121,7 @@ function hpBar(hp) {
 
 export async function sheetView(id) {
   const [data, { PlayView, preferredMode }] = await Promise.all([api("GET", `/api/characters/${id}`), import("./play.js")]);
+  inCampaign(data.campaign);
   if (data.sheet === null) return memberView(data);
   // A new, empty character opens in Edit: there's nothing to play yet.
   const play = preferredMode() === "play" && data.sheet.classes.length > 0;

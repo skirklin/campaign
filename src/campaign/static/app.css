@@ -75,6 +75,12 @@ a { color: var(--accent); }
 .brand { display: inline-flex; align-items: center; gap: .45rem; font: 600 1.15rem var(--serif); color: var(--text); text-decoration: none; }
 .brand img { width: 1.75rem; height: 1.75rem; border-radius: 7px; display: block; }
 .topbar nav { display: flex; gap: .2rem; }
+/* The campaign you're in, named in the bar; tapping it goes to your campaigns, to switch. */
+.switch { display: inline-flex; align-items: baseline; gap: .35rem; min-width: 0; padding: .3rem .7rem; border-radius: 999px;
+  font: 600 1.1rem var(--serif); color: var(--text); text-decoration: none; }
+.switch > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.switch .caret { font: .8rem var(--sans); color: var(--muted); }
+.switch:hover, .switch.active { background: var(--accent-soft); }
 .topbar nav a {
   padding: .35rem .75rem; border-radius: 999px;
   color: var(--muted); text-decoration: none; font-weight: 500;
@@ -453,7 +459,8 @@ ol.events li { padding: .2rem 0; }
    makes the browser lay the whole page out wider than the screen. */
 @media (max-width: 640px) {
   .topbar { gap: .6rem; padding: .5rem .75rem; }
-  .brand-name, #account-email, #account .sign-out { display: none; }
+  #account-email, #account .sign-out { display: none; }
+  .switch { font-size: 1rem; padding: .3rem .5rem; }
   #account-icon { display: inline; }
   .topbar nav { gap: 0; min-width: 0; overflow-x: auto; }
   .topbar nav a { padding: .35rem .55rem; }
@@ -1077,6 +1084,8 @@ body:has(.chat-form) #toast { bottom: calc(6.5rem + env(safe-area-inset-bottom))
 .add-panel { margin-top: 1rem; }
 .add-panel > summary { cursor: pointer; color: var(--accent); font-weight: 500; padding: .3rem 0; }
 .add-panel[open] > summary { margin-bottom: .5rem; }
+.add-character > * + * { margin-top: .8rem; }
+.campaign-card { display: flex; flex-direction: column; gap: .3rem; }
 .badge.in-play { color: var(--ok); border-color: currentColor; }
 .end-fact { margin-left: .4rem; color: var(--muted); }
 .end-fact:hover { color: var(--danger); }
@@ -1087,7 +1096,7 @@ body:has(.chat-form) #toast { bottom: calc(6.5rem + env(safe-area-inset-bottom))
 .campaign-head { flex-wrap: wrap; }
 .head-link { font-size: .9rem; color: var(--muted); }
 .head-link.active { color: var(--accent); }
-.quick-find { position: relative; width: min(22rem, 100%); }
+.quick-find { position: relative; flex: 1 1 12rem; max-width: 22rem; }
 .quick-find-input { width: 100%; padding: .4rem .7rem; border-radius: 999px; }
 .quick-find-results {
   position: absolute; z-index: 20; top: calc(100% + .3rem); left: 0; right: 0; list-style: none; margin: 0; padding: .3rem;
