@@ -1,7 +1,7 @@
 // Campaign list, and per-campaign tabs for ingesting sessions and reference
 // material and browsing what the assistant has recorded.
 
-import { api, h, toast, enc, whoami, canEdit, live, streamPost, sessionNames, checkClaude } from "./util.js";
+import { api, h, toast, enc, whoami, canEdit, live, streamPost, sessionNames, checkClaude, busy } from "./util.js";
 import { membersTab } from "./people.js";
 import { characterCard, newCharacterForm } from "./sheet.js";
 import { InventoryView } from "./inventory.js";
@@ -184,7 +184,7 @@ async function askTab(c, _me, convId) {
       e.preventDefault();
       const text = input.value.trim();
       if (!text) return;
-      send.disabled = true;
+      busy(send, true);
       try {
         if (!current) {
           const conv = await api("POST", `${base}/chats`);
@@ -239,7 +239,7 @@ async function askTab(c, _me, convId) {
         toast(err.message, true);
       } finally {
         thread.querySelector(".chat-typing")?.remove();
-        send.disabled = false;
+        busy(send, false);
         input.focus();
       }
     },
@@ -452,13 +452,13 @@ function scanForm(c, jobs) {
   file.addEventListener("change", async () => {
     const fd = new FormData();
     fd.append("file", file.files[0]);
-    btn.disabled = true;
+    busy(btn, true);
     try {
       jobs.watch({ id: (await api("POST", `/api/campaigns/${c.slug}/characters/from-scan`, fd)).job });
     } catch (err) {
       toast(err.message, true);
     }
-    btn.disabled = false;
+    busy(btn, false);
     file.value = "";
   });
   return h("p.inline-form", btn, file,
@@ -852,7 +852,7 @@ async function referenceTab(c) {
       fd.append("kind", kind.value);
       fd.append("dm_only", dmOnly.checked);
       fd.append("digest_now", digestNow.checked);
-      submit.disabled = true;
+      busy(submit, true);
       submit.textContent = "Reading…";
       try {
         const r = await api("POST", `${base}/sources`, fd);
@@ -865,7 +865,7 @@ async function referenceTab(c) {
       } catch (err) {
         toast(err.message, true);
       } finally {
-        submit.disabled = false;
+        busy(submit, false);
         submit.textContent = "Upload";
       }
     },
@@ -1308,7 +1308,7 @@ export async function entityView(slug, id) {
   const summary = e.summary ? h("div.card.summary", h("p", e.summary)) : canEdit(c) && h("button.link.small.summarize", {
     title: "Write a short summary from everything known about it, past and present",
     onclick: async (ev) => {
-      ev.target.disabled = true;
+      busy(ev.target, true);
       ev.target.textContent = "Writing a summary…";
       try {
         const r = await api("POST", `${base}/entities/${id}/summary`);
@@ -1317,7 +1317,7 @@ export async function entityView(slug, id) {
         ev.target.replaceWith(card);
       } catch (err) {
         toast(err.message, true);
-        ev.target.disabled = false;
+        busy(ev.target, false);
         ev.target.textContent = "Summarize";
       }
     },

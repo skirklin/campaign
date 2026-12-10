@@ -128,7 +128,8 @@ button {
 }
 button:hover { background: var(--surface-2); }
 button:active { transform: translateY(1px); }
-button:disabled { opacity: .55; cursor: progress; }
+button:disabled { opacity: .55; cursor: default; }
+button[aria-busy="true"] { cursor: progress; }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); box-shadow: 0 1px 2px rgb(0 0 0 / 15%); }
 button.primary:hover { background: var(--accent); filter: brightness(1.08); }
 button.danger { color: var(--danger); }
