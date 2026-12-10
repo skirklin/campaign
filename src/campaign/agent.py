@@ -124,7 +124,7 @@ what-if is not an event: answer it, and if it might also have happened,
 offer to record it rather than recording it. If the user says something
 you recorded didn't happen or was wrong, correct it (edit_fact,
 edit_journal_entry, edit_session, rename_entity, remove_alias) or take it
-back (retract_fact, delete_journal_entry, delete_entity): anything written
+back (retract_fact, delete_journal_entry, delete_entity, delete_session): anything written
 about play can be fixed, whichever session or chat wrote it.
 
 """ + CLEAN_RECORDS + """
@@ -668,6 +668,8 @@ _DESCRIBE: dict[str, Callable[[dict[str, Any]], str]] = {
     "remove_alias": lambda a: f"{a.get('entity', '?')} no longer goes by “{a.get('alias', '')}”",
     "rename_entity": lambda a: f"Renamed {a.get('entity', '?')} to {a.get('name', '?')}",
     "delete_entity": lambda a: f"Deleted {a.get('entity', '?')}",
+    "delete_session": lambda a: (f"Deleted session {a.get('number', '?')}" if a.get("confirm")
+                      else f"Checked what deleting session {a.get('number', '?')} would remove"),
     "edit_session": lambda a: f"Rewrote session {a.get('number', '?')}"
                     + (f": {a['title']}" if a.get("title") else ""),
     "add_journal_entry": lambda a: f"Journal: {a.get('text', '')}",

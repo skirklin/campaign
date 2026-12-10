@@ -908,6 +908,79 @@ class World:
         later = [x["number"] for x in self.store.sessions(self.campaign) if x["number"] >= number]
         self.store.renumber_sessions(self.campaign, {n: n + 1 for n in later})
 
+    def delete_session(self, number: int, confirm: bool = True) -> dict[str, Any]:
+        """Take session `number` out of the campaign as if it had never been played: its record and
+        uploads, its journal entries, the facts and names that began in it. What ended in it is true
+        again (until a later session replaced it), and what the party learned in it they don't know.
+        The inventory isn't played back: what the party holds stays, and the session's log lines go
+        to the session before. Every later session moves one number down, with everything dated to it.
+
+        Returns what it removes (or, without `confirm`, would remove) and the renumbering. Raises
+        KeyError if there's no such session, ValueError if sessions can't be renumbered now."""
+        if number < 1 or not any(x["number"] == number for x in self.store.sessions(self.campaign)):
+            raise KeyError(f"no session {number}")
+        self._can_renumber()
+        cid, conn = self.campaign.id, self.conn
+
+        def count(sql: str, *args: Any) -> int:
+            return conn.execute(sql, (cid, *args)).fetchone()[0]
+
+        ingests = [r for r in conn.execute(
+            "SELECT id, source_id FROM runs WHERE campaign_id = ? AND kind = 'ingest' AND session = ?", (cid, number))]
+        out: dict[str, Any] = {
+            "session": number,
+            "facts": count("SELECT count(*) FROM facts WHERE campaign_id = ? AND valid_from = ?", number),
+            "reopened": count("SELECT count(*) FROM facts WHERE campaign_id = ? AND valid_to = ? AND valid_from < ?",
+                              number, number),
+            "unlearned": count("SELECT count(*) FROM facts WHERE campaign_id = ? AND party_knows_from = ?"
+                               " AND valid_from < ?", number, number),
+            "events": count("SELECT count(*) FROM events WHERE campaign_id = ? AND session = ?", number),
+            "uploads": len(ingests),
+            "inventory": count("SELECT count(*) FROM inventory_log WHERE campaign_id = ? AND session = ?", number),
+            "renumbered": {n: n - 1 for n in sorted(x["number"] for x in self.store.sessions(self.campaign)) if n > number},
+        }
+        if not confirm:
+            return out
+        with conn:
+            # What ended in it is true again, until whatever replaced it later on.
+            for f in conn.execute(
+                "SELECT id, entity_id, attribute FROM facts WHERE campaign_id = ? AND valid_to = ? AND valid_from < ?",
+                (cid, number, number),
+            ).fetchall():
+                after = conn.execute(
+                    "SELECT valid_from, run_id FROM facts WHERE campaign_id = ? AND entity_id = ? AND attribute = ?"
+                    " AND valid_from > ? ORDER BY valid_from, id LIMIT 1",
+                    (cid, f["entity_id"], f["attribute"], number),
+                ).fetchone() if f["attribute"] else None
+                conn.execute("UPDATE facts SET valid_to = ?, closed_by_run = ? WHERE id = ?",
+                             (after["valid_from"] if after else None, after["run_id"] if after else None, f["id"]))
+            conn.execute("DELETE FROM facts WHERE campaign_id = ? AND valid_from = ?", (cid, number))
+            conn.execute("UPDATE facts SET party_knows_from = NULL WHERE campaign_id = ? AND party_knows_from = ?",
+                         (cid, number))
+            conn.execute("UPDATE aliases SET party_knows_from = NULL WHERE party_knows_from = ?"
+                         " AND entity_id IN (SELECT id FROM entities WHERE campaign_id = ?)", (number, cid))
+            conn.execute("DELETE FROM events WHERE campaign_id = ? AND session = ?", (cid, number))
+            conn.execute("UPDATE inventory_log SET session = ? WHERE campaign_id = ? AND session = ?",
+                         (number - 1, cid, number))
+            # Its uploads go, with their text; a chat that wrote in it keeps what it wrote elsewhere.
+            for r in ingests:
+                conn.execute("DELETE FROM runs WHERE id = ?", (r["id"],))
+                if r["source_id"] is not None:
+                    conn.execute("DELETE FROM sources WHERE id = ? AND campaign_id = ?", (r["source_id"], cid))
+            conn.execute(
+                "DELETE FROM runs WHERE campaign_id = ? AND session = ? AND kind != 'book'"
+                " AND NOT EXISTS (SELECT 1 FROM facts WHERE run_id = runs.id OR closed_by_run = runs.id)"
+                " AND NOT EXISTS (SELECT 1 FROM aliases WHERE run_id = runs.id)"
+                " AND NOT EXISTS (SELECT 1 FROM events WHERE run_id = runs.id)", (cid, number))
+            conn.execute("UPDATE runs SET session = ? WHERE campaign_id = ? AND session = ? AND kind != 'book'",
+                         (number - 1, cid, number))
+            conn.execute("DELETE FROM jobs WHERE campaign_id = ? AND kind = 'ingest' AND json_extract(input, '$.session') = ?",
+                         (cid, number))
+            conn.execute("DELETE FROM sessions WHERE campaign_id = ? AND number = ?", (cid, number))
+        self.store.renumber_sessions(self.campaign, out["renumbered"])
+        out["entities_removed"] = self._remove_orphans()
+        return out
+
     def move_session(self, number: int, before: int | None = None) -> dict[int, int]:
         """Put session `number` just before session `before` (or after every other), with everything
         dated to it. The sessions trade numbers among themselves, so each keeps its place in the
