@@ -138,7 +138,7 @@ uv run campaign web            # http://127.0.0.1:8765
     (names, notes, facts, journal entries) reads as the thing itself, with
     the right spelling and name: why something changed goes in the
     change's reason, in the log, never into the record.
-  - **Encounters**: every fight the assistant has put together for you,
+  - **Encounters** (the DM's alone): every fight the assistant has put together for you,
     saved apart from the conversation it came from, with its difficulty
     and how it stands. **Open at the table** opens the fight's page,
     which is a reference first:

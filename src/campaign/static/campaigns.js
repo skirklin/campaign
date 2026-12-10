@@ -41,7 +41,8 @@ export async function campaignList() {
   );
 }
 
-// Few and short, so they fit on a phone in one row. Members is a link by the campaign's name.
+// Few and short, so they fit on a phone in one row. Members is a link by the campaign's name;
+// Encounters is the DM's alone.
 const TABS = [
   ["ask", "Ask"],
   ["sessions", "Sessions"],
@@ -55,14 +56,15 @@ export async function campaignView(slug, tab, arg) {
   const c = campaigns.find((x) => x.slug === slug);
   if (!c) throw new Error(`No campaign "${slug}".`);
   const body = h("div.tab-body", h("p.muted", "Loading…"));
-  const render = { ask: askTab, sessions: sessionsTab, party: partyTab, encounters: encountersTab, world: worldTab, members: membersTab }[tab] || askTab;
+  const render = { ask: askTab, sessions: sessionsTab, party: partyTab, encounters: c.role === "dm" && encountersTab,
+    world: worldTab, members: membersTab }[tab] || askTab;
   render(c, me, arg).then((el) => body.replaceChildren(el), (err) => body.replaceChildren(h("p.empty", err.message)));
   return h("section.page",
     h("div.page-head.campaign-head", h("h1", c.name), h(`span.badge.${c.role}`, c.role === "dm" ? "DM" : "Player"),
       !canEdit(c) && h("span.badge", "view only"),
       !me.local && h(`a.head-link${tab === "members" ? ".active" : ""}`, { href: `#/campaigns/${slug}/members` }, "Members"),
       h("span.spacer"), quickFind(c)),
-    h("nav.tabs", TABS.map(([key, label]) => h("a", { href: `#/campaigns/${slug}/${key}`, className: key === tab ? "active" : "" }, label))),
+    h("nav.tabs", TABS.filter(([key]) => key !== "encounters" || c.role === "dm").map(([key, label]) => h("a", { href: `#/campaigns/${slug}/${key}`, className: key === tab ? "active" : "" }, label))),
     body,
   );
 }
@@ -338,7 +340,7 @@ function campaignHome(c) {
   const el = h("div.campaign-home");
   Promise.all([
     api("GET", `${base}/sessions`), api("GET", `${base}/entities?kind=quest&in_play=true`),
-    api("GET", `${base}/characters`), api("GET", `${base}/encounters`).catch(() => []),
+    api("GET", `${base}/characters`), c.role === "dm" ? api("GET", `${base}/encounters`).catch(() => []) : [],
   ]).then(([sessions, quests, party, fights]) => {
     const last = sessions.sessions[sessions.sessions.length - 1];
     const open = quests.entities.filter((q) => !DONE.test(q.current.status || "")).slice(0, 6);

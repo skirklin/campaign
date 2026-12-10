@@ -119,6 +119,8 @@ def campaign_tools(db: Path | str) -> list[tuple[Callable[..., str], bool]]:
                 if __writes and __name not in MEMBER_WRITES and not at_least(c.access, "editor"):
                     return f"You have {c.access} access to {c.name}, which can't change it."
                 fns = {f.__name__: f for f in build_tools(ToolContext(s, c, user_id=uid), writable=True)}
+                if __name not in fns:
+                    return f"{__name} is for the DM, and you're a player in {c.name}."
                 return fns[__name](**kwargs)
             finally:
                 s.close()

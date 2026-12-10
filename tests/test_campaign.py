@@ -499,3 +499,10 @@ def test_a_reference_titled_by_its_file_reads_like_a_title():
 
     assert source_title("Players_Guide_to_Odyssey_v1.pdf") == "Players Guide to Odyssey v1"
     assert source_title("Curse of Strahd.md") == "Curse of Strahd"
+
+
+def test_only_the_dm_puts_fights_together(store):
+    store.create_campaign("Ours", "dm")
+    store.create_campaign("Theirs", "player")
+    assert "encounter" in tools(store, "ours")
+    assert "encounter" not in tools(store, "theirs")

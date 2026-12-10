@@ -1103,7 +1103,7 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         timeline,
         stat_block,
         rules,
-        encounter,
+        *([encounter] if campaign.role == "dm" else []),  # putting fights together is the DM's
         treasure,
         roll_table,
         search_reference,
