@@ -557,6 +557,64 @@ def test_sessions_are_put_in_the_order_they_were_played(store):
     assert store.job(job)["input"]["session"] == 5  # a session it didn't read keeps its number
 
 
+def test_a_session_that_shouldnt_be_there_is_deleted_with_what_began_in_it(store):
+    """Deleting a session takes back what happened in it, puts back what it ended, and closes the gap."""
+    from campaign.world import World
+
+    camp = store.create_campaign("Odyssey", "dm")
+    t = tools(store, "odyssey")
+    world = World(store, camp)
+    t["add_recap"](title="The call", summary="The boar hunt.")
+    t["add_recap"](title="Estoria twice", summary="Written up twice by mistake.")
+    t["add_recap"](title="Home", summary="Back to Ithaca.")
+    t["record_fact"](entity="Versi", kind="npc", statement="Versi is in Troy.", attribute="location", value="Troy",
+                     session=1)
+    t["record_fact"](entity="Agrippa", kind="npc", statement="Agrippa is a priest.", session=1, party_knows=False)
+    t["record_fact"](entity="Versi", statement="Versi is in Estoria.", attribute="location", value="Estoria", session=2)
+    t["record_fact"](entity="Versi", statement="Versi is in Ithaca.", attribute="location", value="Ithaca", session=3)
+    t["record_fact"](entity="Dax", kind="npc", statement="Dax is a sailor.", session=2)
+    t["set_alias"](entity="Versi", alias="the priestess", session=2)
+    priest = world.resolve("Agrippa")["id"]
+    t["party_learned"](world.facts(priest)[0]["id"], session=2)
+    t["add_journal_entry"](text="They reached Estoria.", entities=["Versi"], session=2)
+    t["add_journal_entry"](text="They came home.", session=3)
+    t["add_items"](items=[{"name": "Golden fleece"}], reason="a labor")  # dated to session 3
+
+    def numbers():
+        return [(x["number"], x["title"]) for x in json.loads(t["list_sessions"]())]
+
+    preview = t["delete_session"](2)
+    assert preview.startswith("Nothing deleted yet. Deleting session 2 (Estoria twice) would remove 2 facts,"
+                              " 1 journal entries, 0 uploads dated to it;")
+    assert "sessions renumbered: 3 is now 2" in preview
+    assert numbers() == [(1, "The call"), (2, "Estoria twice"), (3, "Home")]
+
+    done = t["delete_session"](2, confirm=True)
+    assert done.startswith("Deleted session 2 (Estoria twice):") and "1 facts it ended are true again" in done
+    assert numbers() == [(1, "The call"), (2, "Home")]
+    versi = world.resolve("Versi")["id"]
+    # Troy holds until Ithaca replaces it, which is now session 2.
+    assert world.view(versi, as_of=1)["current"] == {"location": "Troy"}
+    assert world.view(versi)["current"] == {"location": "Ithaca"}
+    assert [(f["value"], f["valid_from"], f["valid_to"]) for f in world.facts(versi)] == \
+        [("Troy", 1, 2), ("Ithaca", 2, None)]
+    assert world.resolve("Dax") is None  # nothing else held it
+    assert world.facts(priest)[0]["party_knows_from"] is None
+    assert store.conn.execute("SELECT party_knows_from FROM aliases WHERE alias = 'the priestess'").fetchone()[0] is None
+    assert [(e["session"], e["text"]) for e in world.events()] == [(2, "They came home.")]
+    assert store.conn.execute("SELECT session FROM inventory_log").fetchone()[0] == 2
+
+    # The latest goes too, its inventory logged at the session before; there's no session 0 to delete.
+    assert "inventory stays" in t["delete_session"](2, confirm=True)
+    assert numbers() == [(1, "The call")]
+    assert store.conn.execute("SELECT session FROM inventory_log").fetchone()[0] == 1
+    assert "no session 0" in t["delete_session"](0)
+    assert "no session 9" in t["delete_session"](9)
+
+    job = store.add_job(camp, "ingest", {"session": 2, "blob": "b", "name": "s2.txt", "played_on": None}, None)
+    assert f"Not deleted: an ingest is waiting to be read or reviewed: job {job}" in t["delete_session"](1)
+
+
 def test_tools_for_characters_whose_sheets_are_kept_elsewhere(store):
     camp = store.create_campaign("Odyssey", "dm")
     t = tools(store, "odyssey")

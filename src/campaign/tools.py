@@ -503,6 +503,43 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
             return f"Session {number} is there already."
         return "Moved. Sessions renumbered: " + ", ".join(f"{a} is now {b}" for a, b in sorted(moves.items())) + "."
 
+    def delete_session(number: int, confirm: bool = False) -> str:
+        """Delete a session (a played one or a recap) that shouldn't be there: a duplicate, a recap
+        written by mistake, an upload of the wrong night. It goes as if it had never been played: its
+        recap and uploads, its journal entries, and the facts and names that began in it. What ended
+        in it is true again, and what the party learned in it they no longer know. The inventory
+        stays as it is. Every later session moves one number down; read list_sessions again afterwards.
+
+        First call it without confirm: that changes nothing and says what would go. Show the user,
+        and call again with confirm=true once they agree.
+
+        Args:
+            number: The session, from list_sessions.
+            confirm: True to delete it; leave out to see what would be deleted.
+        """
+        session = next((x for x in store.sessions(campaign) if x["number"] == number), None)
+        if session is None or number < 1:
+            return f"There's no session {number}; list_sessions shows them."
+        try:
+            r = world.delete_session(number, confirm=confirm)
+        except ValueError as err:
+            return f"Not deleted: {err}."
+        name = f"session {number}" + (f" ({session['title']})" if session["title"] else "")
+        parts = [f"{r['facts']} facts", f"{r['events']} journal entries", f"{r['uploads']} uploads"]
+        lines = [", ".join(parts) + " dated to it"]
+        if r["reopened"]:
+            lines.append(f"{r['reopened']} facts it ended are true again")
+        if r["unlearned"]:
+            lines.append(f"{r['unlearned']} facts the party learned in it go back to unknown")
+        if r["inventory"]:
+            lines.append(f"the inventory stays; its {r['inventory']} inventory changes are logged at session {number - 1}")
+        if r["renumbered"]:
+            lines.append("sessions renumbered: " + ", ".join(f"{a} is now {b}" for a, b in r["renumbered"].items()))
+        if not confirm:
+            return (f"Nothing deleted yet. Deleting {name} would remove " + "; ".join(lines)
+                    + ". Call again with confirm=true to delete it.")
+        return f"Deleted {name}: " + "; ".join(lines) + "."
+
     def edit_session(number: int, title: str | None = None, summary: str | None = None,
                      covers: int | None = None, played: str | None = None) -> str:
         """Rewrite a session's title or recap (a played session's or a recap's), e.g. to correct it or to
@@ -1207,7 +1244,7 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         get_character,
         inventory,
     ]
-    writers = [add_recap, move_session, edit_session, record_fact, end_fact, retract_fact, edit_fact, party_learned, keep_from_party,
+    writers = [add_recap, move_session, edit_session, delete_session, record_fact, end_fact, retract_fact, edit_fact, party_learned, keep_from_party,
                add_journal_entry, move_journal_entry, delete_journal_entry, edit_journal_entry, set_alias, remove_alias, rename_entity,
                delete_entity, update_character, create_character, add_party_member, refresh_from_dndbeyond, add_items, change_item, give_item, sell_item, link_item, change_coin,
                split_party_coin, define_item]
@@ -1217,7 +1254,7 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
 
 # The tools that change the campaign: left out for a viewer, and only proposed during an ingest the DM reviews.
 WRITE_TOOLS = (
-    "add_recap", "move_session", "edit_session", "record_fact", "end_fact", "retract_fact", "edit_fact", "party_learned",
+    "add_recap", "move_session", "edit_session", "delete_session", "record_fact", "end_fact", "retract_fact", "edit_fact", "party_learned",
     "keep_from_party", "add_journal_entry", "move_journal_entry", "delete_journal_entry", "edit_journal_entry", "set_alias", "remove_alias",
     "rename_entity", "delete_entity",
     "update_character", "create_character", "add_party_member", "refresh_from_dndbeyond", "add_items", "change_item",
