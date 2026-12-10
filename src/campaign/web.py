@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Iterator
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
@@ -49,6 +49,19 @@ from .library import add_reference, reindex
 from .world import World
 
 STATIC = Path(__file__).parent / "static"
+# The page and its scripts are checked with the server on every load (an unchanged file is a 304), so a
+# deploy reaches every browser at once. Without it a browser guesses how long a copy stays fresh, from the
+# file's age, and keeps running a release-old script for a day or more.
+REVALIDATE = {"Cache-Control": "no-cache"}
+
+
+class Revalidated(StaticFiles):
+    """Static files a browser checks with the server before using its copy."""
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers.update(REVALIDATE)
+        return response
 
 
 class NewCampaign(BaseModel):
@@ -1572,16 +1585,16 @@ def create_app(
     def healthz(s: Store = Depends(store)) -> dict[str, Any]:
         return {"ok": True, "schema_version": s.schema_version}
 
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    app.mount("/static", Revalidated(directory=STATIC), name="static")
 
     @app.get("/", include_in_schema=False)
     def index() -> FileResponse:
-        return FileResponse(STATIC / "index.html")
+        return FileResponse(STATIC / "index.html", headers=REVALIDATE)
 
     @app.get("/sw.js", include_in_schema=False)
     def service_worker() -> FileResponse:
-        # From the root, so its scope is the whole app; never cached, so a deploy reaches phones.
-        return FileResponse(STATIC / "sw.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+        # From the root, so its scope is the whole app.
+        return FileResponse(STATIC / "sw.js", media_type="text/javascript", headers=REVALIDATE)
 
     @app.post("/share", include_in_schema=False)
     def share_fallback() -> RedirectResponse:

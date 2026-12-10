@@ -21,8 +21,12 @@ def client(tmp_path):
 
 
 def test_index_and_static(client):
-    assert "app.js" in client.get("/").text
-    assert client.get("/static/sheet.js").status_code == 200
+    page = client.get("/")
+    assert "app.js" in page.text and page.headers["cache-control"] == "no-cache"
+    # Browsers check the scripts on every load, so a deploy reaches them at once; an unchanged one is a 304.
+    script = client.get("/static/sheet.js")
+    assert script.status_code == 200 and script.headers["cache-control"] == "no-cache"
+    assert client.get("/static/sheet.js", headers={"If-None-Match": script.headers["etag"]}).status_code == 304
 
 
 def test_character_lifecycle(client):
