@@ -42,7 +42,8 @@ export async function campaignList() {
     // Where the data lives is for whoever runs the server, not everyone who signs in.
     info && (me.local || me.is_admin) && h("p.muted.small.data-location",
       "Data is stored in ", h("code", info.data_dir),
-      ` (schema v${info.schema_version}, ${info.originals.files} original files, ${(info.originals.bytes / 1e6).toFixed(1)} MB).`),
+      ` (schema v${info.schema_version}, ${info.originals.files} original files, ${(info.originals.bytes / 1e6).toFixed(1)} MB).`,
+      info.commit && [" Running ", h("code", { title: info.commit }, info.commit.slice(0, 7)), "."]),
   );
 }
 

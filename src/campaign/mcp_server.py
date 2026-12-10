@@ -36,12 +36,14 @@ from .auth import AuthConfig
 from .db import Campaign, Store
 from .oauth import SCOPE, Provider, user_id_of
 from .tools import ToolContext, build_tools
+from .version import commit, version_info
 
 
 def serve(store: Store, campaign_slug: str, read_only: bool = False) -> None:
     campaign = store.campaign(campaign_slug)
     server = MCPServer(
         name=f"campaign-{campaign.slug}",
+        version=commit() or "",
         instructions=ASK_SYSTEM.format(
             name=campaign.name, overview=overview(store, campaign), **_role_parts(campaign)
         ),
@@ -141,6 +143,7 @@ def remote_server(db: Path | str, cfg: AuthConfig, wake_digest: Callable[[], Non
     provider = Provider(db, cfg)
     server = MCPServer(
         name="campaign",
+        version=commit() or "",
         instructions=REMOTE_INSTRUCTIONS,
         auth=AuthSettings(
             issuer_url=cfg.public_url,
@@ -162,6 +165,16 @@ def remote_server(db: Path | str, cfg: AuthConfig, wake_digest: Callable[[], Non
             uid = user_id_of(get_access_token())
             return json.dumps([{"slug": c.slug, "name": c.name, "role": c.role, "access": access}
                                for c, access in Accounts(s).campaigns_for(uid)] if uid else [])
+        finally:
+            s.close()
+
+    def server_version() -> str:
+        """Which version of this server is running. Returns JSON: commit (the full git hash it was
+        built from, matching a commit on skirklin/campaign's main branch), schema_version (of
+        its database) and started_at (when this process started, UTC)."""
+        s = Store(db)
+        try:
+            return json.dumps(version_info(s.schema_version))
         finally:
             s.close()
 
@@ -315,6 +328,7 @@ def remote_server(db: Path | str, cfg: AuthConfig, wake_digest: Callable[[], Non
     server.add_tool(digest_status, annotations=read_only)
     server.add_tool(digest_source, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
     server.add_tool(list_campaigns, annotations=read_only)
+    server.add_tool(server_version, annotations=read_only)
     server.add_tool(campaign_overview, annotations=read_only)
     # Not read-only: the conversation is saved, and the assistant may record what it's told happened.
     server.add_tool(ask_assistant, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))

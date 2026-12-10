@@ -579,3 +579,16 @@ def test_the_world_reads_as_a_wiki(client):
     assert client.get(f"/api/campaigns/strahd/entities/{entity['id']}").json()["mentioned_in"] == \
         {"entities": [], "sessions": [], "more": 0}
     assert client.get("/api/campaigns/strahd/sessions/1").status_code == 404
+
+
+def test_healthz_says_which_commit_is_running(client, monkeypatch):
+    from campaign import version
+
+    version.commit.cache_clear()
+    monkeypatch.setenv("CAMPAIGN_COMMIT", "a" * 40)  # what the image bakes in
+    try:
+        health = client.get("/healthz").json()
+        assert health["ok"] and health["commit"] == "a" * 40 and health["started_at"]
+        assert client.get("/api/info").json()["commit"] == "a" * 40
+    finally:
+        version.commit.cache_clear()

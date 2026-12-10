@@ -52,6 +52,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: COMMIT=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -91,13 +92,15 @@ jobs:
           EOF
           kubectl apply -k deploy/k8s
           kubectl rollout status deployment/campaign --timeout=5m
-      - name: Check it's serving
+      - name: Check it's serving this commit
         env:
           PUBLIC_URL: ${{ vars.PUBLIC_URL }}
+          COMMIT: ${{ github.sha }}
         run: |
           for i in $(seq 1 12); do
-            curl -fsS "$PUBLIC_URL/healthz" && exit 0
+            running=$(curl -fsS "$PUBLIC_URL/healthz" | jq -r .commit) || running=""
+            [ "$running" = "$COMMIT" ] && echo "Serving $COMMIT" && exit 0
             sleep 5
           done
-          echo "::error::$PUBLIC_URL/healthz didn't respond after the rollout"
+          echo "::error::$PUBLIC_URL/healthz isn't serving $COMMIT after the rollout (it says: ${running:-no answer})"
           exit 1
