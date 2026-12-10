@@ -763,7 +763,12 @@ def create_app(
         w = World(s, c)
         visible_entity(w, entity_id)
         visible_entity(w, body.other_id)
-        return w.merge(entity_id, body.other_id)
+        try:
+            return w.merge(entity_id, body.other_id)
+        except KeyError:
+            raise HTTPException(400, "an entry can't be merged with itself") from None
+        except ValueError as err:
+            raise HTTPException(409, f"not merged: {err}") from None
 
     @app.post("/api/campaigns/{slug}/entities/{entity_id}/summary")
     def summarize(entity_id: int, c: Campaign = Depends(editor), s: Store = Depends(store)) -> dict[str, str]:

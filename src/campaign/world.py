@@ -307,14 +307,18 @@ class World:
         if not alias or not e or alias.lower() == e["name"].lower():
             return
         with self.conn:
-            self.conn.execute(
-                "INSERT INTO aliases (entity_id, alias, run_id, party_knows_from) VALUES (?, ?, ?, ?)"
-                " ON CONFLICT (entity_id, alias) DO UPDATE SET party_knows_from = CASE"
-                "  WHEN aliases.party_knows_from IS NULL THEN excluded.party_knows_from"
-                "  WHEN excluded.party_knows_from IS NULL THEN aliases.party_knows_from"
-                "  ELSE min(aliases.party_knows_from, excluded.party_knows_from) END",
-                (entity_id, alias, run_id, known_from),
-            )
+            self._upsert_alias(entity_id, alias, run_id, known_from)
+
+    def _upsert_alias(self, entity_id: int, alias: str, run_id: int, known_from: int | None) -> None:
+        """add_alias's write, in the caller's transaction."""
+        self.conn.execute(
+            "INSERT INTO aliases (entity_id, alias, run_id, party_knows_from) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT (entity_id, alias) DO UPDATE SET party_knows_from = CASE"
+            "  WHEN aliases.party_knows_from IS NULL THEN excluded.party_knows_from"
+            "  WHEN excluded.party_knows_from IS NULL THEN aliases.party_knows_from"
+            "  ELSE min(aliases.party_knows_from, excluded.party_knows_from) END",
+            (entity_id, alias, run_id, known_from),
+        )
 
     def alias_known(self, entity_id: int, alias: str, known_from: int | None) -> bool:
         """Say whether, and since when, the party knows the entity by this name. False if it has no such alias."""
@@ -373,23 +377,84 @@ class World:
             self.conn.execute("DELETE FROM entities WHERE id = ? AND campaign_id = ?", (entity_id, self.campaign.id))
         return True
 
-    def merge(self, keep_id: int, other_id: int) -> dict[str, Any]:
-        """Fold `other` into `keep`: its facts, aliases and events move over and its name becomes an alias."""
+    def _merge_pair(self, keep_id: int, other_id: int) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Both entities of a merge. KeyError if either isn't there or they're the same; ValueError
+        if they can't be one thing (each is a party character with a sheet)."""
         keep, other = self.entity(keep_id), self.entity(other_id)
         if not keep or not other or keep_id == other_id:
             raise KeyError("both entities must exist and differ")
+        sheets = self.conn.execute("SELECT count(DISTINCT entity_id) FROM characters WHERE entity_id IN (?, ?)",
+                                   (keep_id, other_id)).fetchone()[0]
+        if sheets == 2:
+            raise ValueError(f"{keep['name']} and {other['name']} each have a character sheet")
+        return keep, other
+
+    def _name_known_from(self, entity_id: int) -> int | None:
+        """Since when the party has known of an entity, so knows its name: the first fact or name of
+        it they learned, the first journal entry it's in, or always for what's in their inventory or
+        a character of theirs. None if they've never heard of it."""
+        return self.conn.execute(
+            "SELECT min(s) FROM (SELECT party_knows_from AS s FROM facts WHERE entity_id = :id"
+            " UNION ALL SELECT party_knows_from FROM aliases WHERE entity_id = :id"
+            " UNION ALL SELECT e.session FROM events e JOIN event_entities x ON x.event_id = e.id WHERE x.entity_id = :id"
+            " UNION ALL SELECT 0 FROM characters WHERE entity_id = :id"
+            " UNION ALL SELECT 0 FROM holdings WHERE :id IN (holder_id, item_id)"
+            " UNION ALL SELECT 0 FROM purses WHERE holder_id = :id)", {"id": entity_id},
+        ).fetchone()[0]
+
+    def merge_preview(self, keep_id: int, other_id: int) -> dict[str, Any]:
+        """What merging `other` into `keep` would do, changing nothing (see merge). Raises as merge does."""
+        keep, other = self._merge_pair(keep_id, other_id)
+
+        def count(sql: str) -> int:
+            return self.conn.execute(sql, {"o": other_id}).fetchone()[0]
+
+        current = {r["attribute"]: r for r in self.conn.execute(
+            "SELECT attribute, value, valid_from, entity_id FROM facts WHERE entity_id IN (?, ?) AND attribute IS NOT NULL"
+            " AND valid_to IS NULL AND modality = 'fact' ORDER BY valid_from, id", (keep_id, other_id))}
+        clashes = [r["attribute"] for r in self.conn.execute(
+            "SELECT DISTINCT a.attribute FROM facts a JOIN facts b ON a.attribute = b.attribute"
+            " WHERE a.entity_id = ? AND b.entity_id = ? AND a.valid_to IS NULL AND b.valid_to IS NULL"
+            " AND a.modality = 'fact' AND b.modality = 'fact'", (keep_id, other_id))]
+        return {
+            "keep": keep, "other": other,
+            "facts": count("SELECT count(*) FROM facts WHERE entity_id = :o"),
+            "book_facts": count("SELECT count(*) FROM facts f JOIN runs r ON r.id = f.run_id"
+                                " WHERE f.entity_id = :o AND r.kind = 'book'"),
+            "hidden_facts": count("SELECT count(*) FROM facts WHERE entity_id = :o AND party_knows_from IS NULL"),
+            "aliases": [r["alias"] for r in self.conn.execute(
+                "SELECT alias FROM aliases WHERE entity_id = ? ORDER BY id", (other_id,))],
+            "name_known_from": self._name_known_from(other_id),
+            "journal_entries": count("SELECT count(*) FROM event_entities WHERE entity_id = :o"),
+            "inventory": count("SELECT count(*) FROM holdings WHERE :o IN (holder_id, item_id)")
+                         + count("SELECT count(*) FROM purses WHERE holder_id = :o"),
+            "character": count("SELECT count(*) FROM characters WHERE entity_id = :o") > 0,
+            # Where both have a current value, the newer one stays current.
+            "clashes": {a: current[a]["value"] for a in clashes},
+        }
+
+    def merge(self, keep_id: int, other_id: int) -> dict[str, Any]:
+        """Fold `other` into `keep`: its facts (the book's too), names, journal entries, character
+        sheet and inventory move over, and its name becomes an alias, known to the party since they
+        first knew of it. Where both had a current value for an attribute, the newer stays current.
+        Raises KeyError or ValueError, changing nothing, if they can't be merged (_merge_pair)."""
+        keep, other = self._merge_pair(keep_id, other_id)
+        name_known = self._name_known_from(other_id)
         run = self.start_run("manual", label=f"merged {other['name']} into {keep['name']}")
         with self.conn:
-            self.conn.execute("UPDATE facts SET entity_id = ? WHERE entity_id = ?", (keep_id, other_id))
+            # The book's facts stay on keep when the book is applied again.
             self.conn.execute(
-                "UPDATE OR IGNORE aliases SET entity_id = ? WHERE entity_id = ?", (keep_id, other_id)
-            )
+                "UPDATE facts SET entity_id = ?, moved = moved OR run_id IN (SELECT id FROM runs WHERE kind = 'book')"
+                " WHERE entity_id = ?", (keep_id, other_id))
+            # A name both have keeps the earlier of the times the party learned it.
+            for a in self.conn.execute("SELECT alias, run_id, party_knows_from FROM aliases WHERE entity_id = ?",
+                                       (other_id,)).fetchall():
+                if a["alias"].lower() != keep["name"].lower():
+                    self._upsert_alias(keep_id, a["alias"], a["run_id"], a["party_knows_from"])
             self.conn.execute(
                 "UPDATE OR IGNORE event_entities SET entity_id = ? WHERE entity_id = ?", (keep_id, other_id)
             )
-            # A character sheet follows its entity; if both had one, keep's stays linked.
-            if not self.conn.execute("SELECT 1 FROM characters WHERE entity_id = ?", (keep_id,)).fetchone():
-                self.conn.execute("UPDATE characters SET entity_id = ? WHERE entity_id = ?", (keep_id, other_id))
+            self.conn.execute("UPDATE characters SET entity_id = ? WHERE entity_id = ?", (keep_id, other_id))
             # What either held or defined is the one thing's now; two purses become one.
             for column in ("holder_id", "item_id"):
                 self.conn.execute(f"UPDATE holdings SET {column} = ? WHERE {column} = ?", (keep_id, other_id))
@@ -405,23 +470,25 @@ class World:
             else:
                 self.conn.execute("UPDATE purses SET holder_id = ? WHERE holder_id = ?", (keep_id, other_id))
             self.conn.execute("DELETE FROM entities WHERE id = ?", (other_id,))
-            # Both may have had a current value for the same attribute: the newer one wins.
-            open_facts = self.conn.execute(
-                "SELECT id, attribute, valid_from FROM facts WHERE entity_id = ? AND attribute IS NOT NULL"
-                " AND valid_to IS NULL AND modality = 'fact' ORDER BY attribute, valid_from DESC, id DESC",
-                (keep_id,),
-            ).fetchall()
-            newest: dict[str, int] = {}
-            for f in open_facts:
-                if f["attribute"] in newest:
-                    self.conn.execute(
-                        "UPDATE facts SET valid_to = ?, closed_by_run = ? WHERE id = ?",
-                        (max(newest[f["attribute"]], f["valid_from"]), run, f["id"]),
-                    )
-                else:
-                    newest[f["attribute"]] = f["valid_from"]
-        self.add_alias(keep_id, other["name"], run)
+            self._settle(keep_id, run)
+            if other["name"].lower() != keep["name"].lower():
+                self._upsert_alias(keep_id, other["name"], run, name_known)
         return self.entity(keep_id)
+
+    def _settle(self, entity_id: int, run_id: int) -> None:
+        """Where an entity has more than one current value for an attribute (facts came to it from
+        another), the newest stays current and the others end where it began. In the caller's transaction."""
+        newest: dict[str, int] = {}
+        for f in self.conn.execute(
+            "SELECT id, attribute, valid_from FROM facts WHERE entity_id = ? AND attribute IS NOT NULL"
+            " AND valid_to IS NULL AND modality = 'fact' ORDER BY attribute, valid_from DESC, id DESC",
+            (entity_id,),
+        ).fetchall():
+            if f["attribute"] in newest:
+                self.conn.execute("UPDATE facts SET valid_to = ?, closed_by_run = ? WHERE id = ?",
+                                  (max(newest[f["attribute"]], f["valid_from"]), run_id, f["id"]))
+            else:
+                newest[f["attribute"]] = f["valid_from"]
 
     # -- facts ----------------------------------------------------------------
 
@@ -492,15 +559,44 @@ class World:
         if f is None:
             return False
         with self.conn:
-            if f["attribute"]:
-                self.conn.execute(
-                    "UPDATE facts SET valid_to = NULL, closed_by_run = NULL WHERE campaign_id = ? AND entity_id = ?"
-                    " AND attribute = ? AND closed_by_run = ? AND valid_to = ? AND id != ?",
-                    (self.campaign.id, f["entity_id"], f["attribute"], f["run_id"], f["valid_from"], fact_id),
-                )
+            self._reopen_replaced(f)
             self.conn.execute("DELETE FROM facts WHERE id = ?", (fact_id,))
         self._remove_orphans()
         return True
+
+    def _reopen_replaced(self, f: sqlite3.Row) -> None:
+        """The value fact `f` ended on its entity, when it was recorded, is current again. In the caller's transaction."""
+        if f["attribute"]:
+            self.conn.execute(
+                "UPDATE facts SET valid_to = NULL, closed_by_run = NULL WHERE campaign_id = ? AND entity_id = ?"
+                " AND attribute = ? AND closed_by_run = ? AND valid_to = ? AND id != ?",
+                (self.campaign.id, f["entity_id"], f["attribute"], f["run_id"], f["valid_from"], f["id"]),
+            )
+
+    def move_fact(self, fact_id: int, to_id: int, run_id: int) -> bool:
+        """Put a fact on the entity it's really about, keeping its dates and what the party knows; the
+        book's too, which stays there when the book is applied again. A value it ended where it was is
+        current again; where it goes, the newer of it and a current value stays current. False if
+        there's no such fact or entity."""
+        f = self._fact(fact_id)
+        if f is None or self.entity(to_id) is None:
+            return False
+        if f["entity_id"] == to_id:
+            return True
+        book = self.conn.execute("SELECT kind = 'book' FROM runs WHERE id = ?", (f["run_id"],)).fetchone()[0]
+        with self.conn:
+            self._reopen_replaced(f)
+            self.conn.execute("UPDATE facts SET entity_id = ?, moved = moved OR ? WHERE id = ?", (to_id, book, fact_id))
+            self._settle(to_id, run_id)
+        self._remove_orphans()
+        return True
+
+    def hidden_facts(self, entity_id: int) -> list[dict[str, Any]]:
+        """Every fact about an entity the party doesn't know (yet), oldest first, whoever is asking."""
+        return [_brief(dict(r, pages=json.loads(r["pages"]))) | {"from_play": r["origin"] != "book"} for r in self.conn.execute(
+            f"SELECT {FACT_COLUMNS} FROM facts f JOIN runs r ON r.id = f.run_id LEFT JOIN sources s ON s.id = f.source_id"
+            " WHERE f.entity_id = ? AND f.campaign_id = ? AND f.party_knows_from IS NULL ORDER BY f.valid_from, f.id",
+            (entity_id, self.campaign.id))]
 
     def edit_fact(self, fact_id: int, statement: str | None = None, value: str | None = None) -> bool:
         """Reword a fact about play, or change its attribute's value; its dates stay. False if it isn't one."""
@@ -1038,7 +1134,8 @@ class World:
         the table did to them carries over: a book fact the table ended, or
         that the party learned, keeps that history if the new catalog still
         says the same thing. Entities are matched by name (see _match_book_entry),
-        so table facts stay attached too.
+        so table facts stay attached too, and a book fact the table moved to
+        another entity (move_fact, merge) goes back to it.
         """
         key = None if key is None else f"{key}/apply{APPLY_VERSION}"
         old = self.conn.execute(
@@ -1056,6 +1153,14 @@ class World:
                 (source_id,),
             )
         }
+        # Book facts the table moved to another entity (move_fact, merge) go back there, by what they say.
+        moved: dict[str, list[sqlite3.Row]] = {}
+        for r in self.conn.execute(
+            "SELECT f.entity_id, f.statement, f.valid_to, f.closed_by_run, f.party_knows_from FROM facts f"
+            " JOIN runs r ON r.id = f.run_id WHERE r.kind = 'book' AND r.source_id = ? AND f.moved ORDER BY f.id",
+            (source_id,),
+        ):
+            moved.setdefault(r["statement"], []).append(r)
         # Whether the party knows the book's names, as play left it: learned, or kept from them.
         names_known = {
             (r["name"].lower(), r["alias"].lower()): r["party_knows_from"]
@@ -1074,36 +1179,44 @@ class World:
             ).lastrowid
         known = not src["dm_only"]
         for item in entities:
-            e = self._match_book_entry(item) or self._new_entity(item["name"], item["kind"])
+            pages = item.get("pages", [])
+            facts: list[dict[str, Any]] = [{"statement": x} for x in ([item["summary"]] if item.get("summary") else [])]
+            facts += [{"statement": x} for x in item.get("facts", [])]
+            facts += [{"statement": f"{TREASURE}{t}"} for t in item.get("treasure") or []]
+            if sb := item.get("stat_block"):
+                facts.append({"statement": f"Stat block: AC {sb['armor_class']}, HP {sb['hit_points']}"
+                              + (f", CR {sb['challenge']}" if sb.get("challenge") else ""),
+                              "attribute": "stat_block", "value": json.dumps(sb)})
+            if (uses := item.get("stat_block_of")) and not item.get("stat_block"):
+                facts.append({"statement": f"Uses the {uses} stat block", "attribute": USES_STAT_BLOCK, "value": uses})
+            if text := item.get("read_aloud"):
+                facts.append({"statement": f"Read aloud: {text}", "attribute": "read_aloud", "value": text})
+            for fact in facts:
+                fact["moved"] = (moved.get(fact["statement"].strip()) or [None]).pop(0)
+            e = self._match_book_entry(item)
+            if e is None:
+                # An entry the table merged away: it's the one everything it says was moved to.
+                to = {f["moved"]["entity_id"] if f["moved"] else None for f in facts}
+                e = self.entity(to.pop()) if len(to) == 1 and None not in to else None
+            e = e or self._new_entity(item["name"], item["kind"])
             key_alias = [item["area_key"]] if item.get("area_key") else []
             for alias in (item["name"], *item.get("aliases", []), *key_alias):
                 self.add_alias(e["id"], alias, run, names_known.get((e["name"].lower(), alias.strip().lower()),
                                                                     0 if known else None))
-            pages = item.get("pages", [])
-            statements = ([item["summary"]] if item.get("summary") else []) + list(item.get("facts", []))
-            statements += [f"{TREASURE}{t}" for t in item.get("treasure") or []]
-            for statement in statements:
-                fact = self.record(e["id"], statement, run, 0, party_knows=known, source_id=source_id, pages=pages)
-                if prev := carried.get((e["name"].lower(), statement.strip())):
+            for fact in facts:
+                prev = fact.pop("moved")
+                on = self.entity(prev["entity_id"]) if prev else None
+                if on is None:
+                    on, prev = e, carried.get((e["name"].lower(), fact["statement"].strip()))
+                r = self.record(on["id"], fact["statement"], run, 0, attribute=fact.get("attribute"),
+                                value=fact.get("value"), party_knows=known, source_id=source_id, pages=pages)
+                if prev:
                     with self.conn:
                         self.conn.execute(
                             "UPDATE facts SET valid_to = ?, closed_by_run = ?,"
-                            " party_knows_from = coalesce(party_knows_from, ?) WHERE id = ?",
-                            (prev["valid_to"], prev["closed_by_run"], prev["party_knows_from"], fact["id"]),
+                            " party_knows_from = coalesce(party_knows_from, ?), moved = ? WHERE id = ?",
+                            (prev["valid_to"], prev["closed_by_run"], prev["party_knows_from"], int(on is not e), r["id"]),
                         )
-            if sb := item.get("stat_block"):
-                self.record(
-                    e["id"], f"Stat block: AC {sb['armor_class']}, HP {sb['hit_points']}"
-                    + (f", CR {sb['challenge']}" if sb.get("challenge") else ""),
-                    run, 0, attribute="stat_block", value=json.dumps(sb), party_knows=known,
-                    source_id=source_id, pages=pages,
-                )
-            if (uses := item.get("stat_block_of")) and not item.get("stat_block"):
-                self.record(e["id"], f"Uses the {uses} stat block", run, 0, attribute=USES_STAT_BLOCK, value=uses,
-                            party_knows=known, source_id=source_id, pages=pages)
-            if text := item.get("read_aloud"):
-                self.record(e["id"], f"Read aloud: {text}", run, 0, attribute="read_aloud", value=text,
-                            party_knows=known, source_id=source_id, pages=pages)
         self._remove_orphans()
         return run
 

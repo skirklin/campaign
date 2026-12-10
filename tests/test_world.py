@@ -550,38 +550,25 @@ def test_a_mistaken_write_from_chat_can_be_taken_back():
 
 
 def test_the_schema_is_made_whole_and_the_deployed_database_brought_up_to_it(tmp_path):
-    import json
     import sqlite3
 
     from campaign.db import SCHEMA_VERSION, Store
-    from campaign.spells import Catalog
 
     db = tmp_path / "campaign.db"
     s = Store(db)
     assert s.schema_version == SCHEMA_VERSION
     camp = s.create_campaign("Odyssey", "dm")
     conv = s.create_conversation(camp, None, "Prep")
-    # The deployment as it stands: version 24, when a sheet said what each of its spells was.
-    said = {"school": "Enchantment", "casting_time": "1 reaction", "range": "60 feet", "components": "V",
-            "duration": "Instantaneous", "concentration": False, "ritual": False, "description": "Silvery sparkles."}
-    sheet = {"name": "Elysia", "spells": [
-        {"name": "Fireball", "level": 3, "prepared": True, "source": "", "spends": "", "school": "Evocation",
-         "description": "D&D Beyond's words.", "notes": "big boom"},
-        {"name": "Silvery Barbs", "level": 1, "prepared": False, "source": "", "spends": "", "notes": ""} | said]}
-    hero = s.create_character(sheet, camp.id)
-    s.conn.executescript("DROP TABLE spells; PRAGMA user_version = 24;")
+    w = World(s, camp)
+    fact = w.record(w.ensure_entity("Sydon", "npc")["id"], "Sydon rules the storms.", w.start_run("chat"), 0)["id"]
+    # The deployment as it stands: version 25, before a book fact could be moved.
+    s.conn.executescript("ALTER TABLE facts DROP COLUMN moved; PRAGMA user_version = 25;")
     s.close()
     s = Store(db)
     assert s.schema_version == SCHEMA_VERSION
     assert s.conversation(conv)["title"] == "Prep"  # what was there stays
-    assert s.character(hero)["sheet"]["spells"] == [  # only what's theirs stays on the sheet
-        {"name": "Fireball", "prepared": True, "source": "", "spends": "", "notes": "big boom"},
-        {"name": "Silvery Barbs", "prepared": False, "source": "", "spends": "", "notes": ""}]
-    catalog = Catalog(s, camp.id)
-    assert catalog.origin("Fireball") == "srd" and "D&D Beyond" not in catalog.get("Fireball").description
-    barbs = catalog.get("Silvery Barbs")  # the SRD hasn't it: what the sheet said is the campaign's
-    assert catalog.origin("Silvery Barbs") == "campaign" and barbs.level == 1 and barbs.description == "Silvery sparkles."
-    assert json.loads(s.conn.execute("SELECT definition FROM spells").fetchone()[0])["range"] == "60 feet"
+    assert tuple(s.conn.execute("SELECT statement, moved FROM facts WHERE id = ?", (fact,)).fetchone()) == (
+        "Sydon rules the storms.", 0)
     assert list((tmp_path / "backups").glob(f"campaign-*-pre-v{SCHEMA_VERSION}.db"))
     s.close()
     assert Store(db).schema_version == SCHEMA_VERSION  # reopening changes nothing
@@ -593,3 +580,93 @@ def test_the_schema_is_made_whole_and_the_deployed_database_brought_up_to_it(tmp
     c.close()
     with pytest.raises(RuntimeError, match="schema version 9"):
         Store(old)
+
+
+def test_merge_entities_previews_then_folds_a_duplicate_in_book_and_all():
+    from campaign.tools import ToolContext, build_tools
+
+    store, camp, w, src = setup(role="dm", dm_only=True)
+    run = play(store, w, 2)
+    hag = w.resolve("Morgantha")["id"]
+    baker = w.ensure_entity("the old baker woman", "npc")["id"]
+    w.record(baker, "Sells pies at the windmill", run, 2)
+    w.add_alias(baker, "Granny", run, None)  # a name the party doesn't know
+    w.add_event("The party bought pies from the old baker woman.", 2, run, [baker])
+    dm = {t.__name__: t for t in build_tools(ToolContext(store, camp))}
+
+    preview = dm["merge_entities"]("Morgantha", "the old baker woman")
+    assert preview.startswith("Nothing merged yet.") and "1 facts" in preview and "1 journal entries" in preview
+    assert w.entity(baker) is not None  # a preview changes nothing
+    assert dm["merge_entities"]("Morgantha", "the windmill hag") == "'Morgantha' and 'the windmill hag' are both Morgantha already."
+    done = dm["merge_entities"]("Morgantha", "the old baker woman", confirm=True)
+    assert done.startswith("Merged the old baker woman into Morgantha")
+    assert w.entity(baker) is None
+    merged = w.entity(hag)
+    assert "the old baker woman" in merged["aliases"] and "Granny" in merged["secret_aliases"]
+    assert w.events()[0]["entities"][0]["name"] == "Morgantha"
+    known = store.conn.execute("SELECT party_knows_from FROM aliases WHERE entity_id = ? AND alias = ?",
+                               (hag, "the old baker woman")).fetchone()[0]
+    assert known == 2  # since they first heard of her, not from before play
+
+    # A duplicate the book itself made: its facts stay merged, and what the party learned of them too.
+    ireena = w.resolve("Ireena")["id"]
+    bitten = next(f["id"] for f in w.facts(ireena) if "bitten" in f["statement"])
+    w.party_learned(bitten, 2)
+    dm["merge_entities"]("Morgantha", "Ireena Kolyana", confirm=True)
+    w.apply_book(src, BOOK, key="v2")
+    facts = {f["statement"]: f for f in w.facts(hag)}
+    assert "Strahd has bitten her twice" in facts and facts["Strahd has bitten her twice"]["party_knows_from"] == 2
+    assert w.resolve("Ireena Kolyana")["id"] == hag
+
+    cids = [store.create_character({"name": n}, campaign_id=camp.id) for n in ("Bram", "Vesna")]
+    assert "each have a character sheet" in dm["merge_entities"]("Bram", "Vesna")
+    assert all(store.character(c)["entity_id"] for c in cids)
+
+
+def test_move_fact_puts_a_fact_on_the_right_entity_and_the_book_keeps_it_there():
+    from campaign.tools import ToolContext, build_tools
+
+    store, camp, w, src = setup(role="dm", dm_only=True)
+    dm = {t.__name__: t for t in build_tools(ToolContext(store, camp))}
+    ireena, hag = w.resolve("Ireena")["id"], w.resolve("Morgantha")["id"]
+    w.record(ireena, "Ireena is in Vallaki", play(store, w, 2), 2, attribute="location", value="Vallaki")
+    wrong = w.record(ireena, "At the windmill", play(store, w, 3), 3, attribute="location", value="windmill")["id"]
+    assert dm["move_fact"](wrong, "the windmill hag") == f"Fact {wrong} is now about Morgantha."
+    assert w.view(ireena)["current"] == {"location": "Vallaki"}  # the value it ended is current again
+    assert w.view(hag)["current"] == {"location": "windmill"}
+    assert dm["move_fact"](99999, "Morgantha") == "No fact 99999."
+    assert "No entity called" in dm["move_fact"](wrong, "Nobody")
+
+    # The book's own facts move too, and stay moved (and learned) when the book is applied again.
+    lives = next(f["id"] for f in w.facts(ireena) if f["statement"].startswith("Lives"))
+    w.party_learned(lives, 3)
+    dm["move_fact"](lives, "Morgantha")
+    w.apply_book(src, BOOK, key="v2")
+    assert not [f for f in w.facts(ireena) if f["statement"].startswith("Lives")]
+    moved = next(f for f in w.facts(hag) if f["statement"].startswith("Lives"))
+    assert moved["party_knows_from"] == 3 and moved["source"] == "Curse of Strahd"
+    w.apply_book(src, BOOK, key="v3")  # and again
+    assert [f["statement"] for f in w.facts(hag) if f["statement"].startswith("Lives")] == ["Lives in the Village of Barovia"]
+
+
+def test_hidden_facts_give_a_player_only_ids_for_the_book():
+    import json
+
+    from campaign.tools import ToolContext, build_tools
+
+    store, camp, w, _ = setup(role="player", dm_only=True)
+    ireena = w.resolve("Ireena Kolyana")["id"]
+    w.record(ireena, "Ireena trusts the party", play(store, w, 1), 1)
+    w.record(ireena, "We suspect Ireena is someone else", w.start_run("chat", session=1), 1, party_knows=False)
+    player = {t.__name__: t for t in build_tools(ToolContext(store, camp))}
+    hidden = json.loads(player["hidden_facts"]("Ireena Kolyana"))["hidden"]
+    book = [h for h in hidden if h["source"] == "the reference material"]
+    assert len(book) == 3 and all(set(h) == {"fact_id", "source"} for h in book)
+    assert [h["statement"] for h in hidden if "statement" in h] == ["We suspect Ireena is someone else"]
+    assert "Strahd" not in player["hidden_facts"]("Ireena Kolyana")
+    assert player["party_learned"](book[0]["fact_id"], 1).startswith("The party knows")
+    assert len(json.loads(player["hidden_facts"]("Ireena Kolyana"))["hidden"]) == 3
+
+    dm_store, dm_camp, _, _ = setup(role="dm", dm_only=True)
+    dm = {t.__name__: t for t in build_tools(ToolContext(dm_store, dm_camp))}
+    assert "Strahd has bitten her twice" in dm["hidden_facts"]("Ireena")
