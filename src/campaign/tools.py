@@ -69,6 +69,7 @@ def _json(obj: Any) -> str:
 
 
 PAGE = 60  # entities per find_entities page
+SHOWN = 50  # most of a list a result spells out; past it, how many more
 # Most of an entity a lookup shows; what's past these is counted, not shown.
 CAPS = {"aliases": 12, "facts": 40, "past": 15, "possible": 15}
 
@@ -90,7 +91,7 @@ def _clip(text: str, most: int = 200) -> str:
 def _brief_entity(r: dict[str, Any]) -> dict[str, Any]:
     aliases = r["aliases"]
     out = {
-        "kind": r["kind"], "name": r["name"],
+        "id": r["id"], "kind": r["kind"], "name": r["name"],
         "aliases": "; ".join(aliases[:5]) + (f" (+{len(aliases) - 5} more)" if len(aliases) > 5 else ""),
         "current": r["current"],
         "about": _clip(r["description"] or ""),
@@ -268,7 +269,9 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         """Everything known about a person, creature, place, item or quest: true now, true before, and possible.
 
         Matches names and aliases ("the hag", "the burgomaster"), then partial
-        names, then what's been said about things. Each fact shows the
+        names, then what's been said about things; "#1234" is the entity with
+        that id (find_entities and lookup show ids). A name several things
+        have gives each of them. Each fact shows the
         sessions it held for (0 = before play, e.g. "3-7" or "5-" for still
         true) and its source (a book page, a session, chat). Book material is
         the starting state; facts from play supersede it.
@@ -282,11 +285,11 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
 
     def hidden_facts(entity: str) -> str:
         """The facts about an entity the party doesn't know (yet), to mark the ones they've learned
-        with party_learned. In a player's campaign the reference material's give only their fact_id,
-        so nothing is spoiled; what the table wrote itself reads in full.
+        with party_learned. In a player's campaign each gives only its fact_id and whether it's from
+        the reference material or from play, so nothing is spoiled.
 
         Args:
-            entity: The entity, by its name or an alias.
+            entity: The entity, by its name or an alias, or "#id".
         """
         e = _entity(entity)
         if isinstance(e, str):
@@ -295,7 +298,8 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         if not facts:
             return f"The party knows everything recorded about {e['name']}."
         if campaign.spoiler_safe:
-            facts = [f if f["from_play"] else {"fact_id": f["fact_id"], "source": "the reference material"} for f in facts]
+            facts = [{"fact_id": f["fact_id"], "source": "play" if f["from_play"] else "the reference material"}
+                     for f in facts]
         return _json({"entity": e["name"], "hidden": [
             {k: v for k, v in f.items() if k not in ("party_knows", "from_play")} for f in facts]})
 
@@ -306,7 +310,7 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         gets that one, titled with both names: "Aetala (Veteran)".
 
         Args:
-            name: Name or alias, e.g. "Morgantha" or "dread boar".
+            name: Name or alias ("#id" for one by its id), e.g. "Morgantha" or "dread boar".
         """
         e = world.creature(name)
         view = world.view(e["id"]) if e else None
@@ -445,8 +449,10 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         Args:
             place: A location, keyed area ("C3"), creature or NPC, by name or alias.
         """
-        e = world.resolve(place)
-        view = world.view(e["id"]) if e else None
+        e = _entity(place)
+        if isinstance(e, str) and not e.startswith("No entity"):
+            return e
+        view = world.view(e["id"]) if not isinstance(e, str) else None
         if view is None:
             return f"Nothing called {place!r}. Try find_entities(kind='location')."
         found = [f for f in view["facts"] if f["statement"].startswith(TREASURE)]
@@ -486,12 +492,36 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         """How one entity changed session by session: facts beginning and ending, and the events it was in.
 
         Args:
-            name: Name or alias.
+            name: Name or alias, or "#id".
         """
-        e = world.resolve(name)
-        if e is None or world.view(e["id"]) is None:
+        e = _entity(name)
+        if isinstance(e, str):
+            return e
+        if world.view(e["id"]) is None:
             return f"No entity called {name!r}."
-        return _json({"name": e["name"], "timeline": world.timeline(e["id"])})
+        return _json({"id": e["id"], "name": e["name"], "timeline": world.timeline(e["id"])})
+
+    def check_consistency() -> str:
+        """Find what in the campaign's record contradicts itself, to fix: changes nothing. Reports
+        - several_current: an attribute (status, location, holder...: each holds one value at a time)
+          with more than one current value on one entity: end_fact or retract_fact all but the right one;
+        - bad_dates: facts that end before they begin, or are dated to a session that doesn't exist;
+        - inventory_holder: something in the party's inventory whose world item says someone else holds
+          it (its current `holder` fact): give_item, or record_fact the right holder;
+        - quests_with_the_dead: quests still active that name someone or something now dead or destroyed.
+        Each gives the fact and entity ids to fix it with. Run it after deleting, moving or merging
+        sessions and entities. In a player's campaign it checks only what the party knows.
+        """
+        found = world.consistency()
+        problems = {k: v for k, v in found.items() if v}
+        if not problems:
+            return "Nothing contradicts itself."
+        out: dict[str, Any] = {"problems": {k: len(v) for k, v in problems.items()}}
+        for k, v in problems.items():
+            out[k] = v[:SHOWN]
+            if len(v) > SHOWN:
+                out[f"{k}_not_shown"] = len(v) - SHOWN
+        return _json(out)
 
     def list_sessions() -> str:
         """List the sessions, oldest first, with their recaps. A session of kind "recap" stands for a
@@ -589,18 +619,41 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         name = f"session {number}" + (f" ({session['title']})" if session["title"] else "")
         parts = [f"{r['facts']} facts", f"{r['events']} journal entries", f"{r['uploads']} uploads"]
         lines = [", ".join(parts) + " dated to it"]
-        if r["reopened"]:
-            lines.append(f"{r['reopened']} facts it ended are true again")
+        known = lambda f: f["party_knows_from"] is not None and f["party_knows_from"] <= ctx.clock  # noqa: E731
+        # What it ended is true again: a player hears only of what the party knows.
+        reopened = [f for f in r["reopened"] if known(f)] if campaign.spoiler_safe else r["reopened"]
+        if reopened:
+            lines.append(f"{len(reopened)} facts it ended are true again")
         if r["unlearned"]:
-            lines.append(f"{r['unlearned']} facts the party learned in it go back to unknown")
+            lines.append(f"{len(r['unlearned'])} facts the party learned in it go back to unknown")
+        if r["unlearned_names"] and not campaign.spoiler_safe:
+            lines.append(f"{len(r['unlearned_names'])} names the party learned in it go back to unknown")
         if r["inventory"]:
             lines.append(f"the inventory stays; its {r['inventory']} inventory changes are logged at session {number - 1}")
         if r["renumbered"]:
             lines.append("sessions renumbered: " + ", ".join(f"{a} is now {b}" for a, b in r["renumbered"].items()))
+        detail = _session_changes(reopened, r["unlearned"], r["unlearned_names"])
         if not confirm:
             return (f"Nothing deleted yet. Deleting {name} would remove " + "; ".join(lines)
-                    + ". Call again with confirm=true to delete it.")
-        return f"Deleted {name}: " + "; ".join(lines) + "."
+                    + ". Call again with confirm=true to delete it." + detail)
+        return f"Deleted {name}: " + "; ".join(lines) + "." + detail
+
+    def _session_changes(reopened: list[dict[str, Any]], unlearned: list[dict[str, Any]],
+                         names: list[dict[str, Any]]) -> str:
+        """The facts and names a session's deletion puts back, one per line, to check and fix. A player
+        reads what the party learned then by its fact id and entity: they won't know it after."""
+        def listed(title: str, rows: list[str]) -> str:
+            more = f"\n- and {len(rows) - SHOWN} more" if len(rows) > SHOWN else ""
+            return f"\n\n{title}:\n" + "\n".join(f"- {x}" for x in rows[:SHOWN]) + more if rows else ""
+
+        def fact(f: dict[str, Any], text: bool = True) -> str:
+            return f"fact {f['fact_id']} about {f['entity']} (#{f['entity_id']})" + (f": {f['statement']}" if text else "")
+
+        return (listed("Facts true again", [fact(f) + (" (current again)" if f["current"] else " (until a later value)")
+                                            for f in reopened])
+                + listed("The party no longer knows", [fact(f, not campaign.spoiler_safe) for f in unlearned])
+                + ("" if campaign.spoiler_safe else listed(
+                    "Names the party no longer knows", [f"{n['alias']!r} for {n['entity']} (#{n['entity_id']})" for n in names])))
 
     def edit_session(number: int, title: str | None = None, summary: str | None = None,
                      covers: int | None = None, played: str | None = None) -> str:
@@ -658,7 +711,7 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         statement stops being true.
 
         Args:
-            entity: Name or alias of the entity. Created if new, in which case `kind` is required.
+            entity: Name or alias of the entity, or "#id". Created if new, in which case `kind` is required.
             statement: The fact as a sentence.
             kind: npc, pc, monster, location, item, quest, faction or lore. Needed only for new entities.
             attribute: Single-valued property this sets, if any.
@@ -669,9 +722,11 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
             modality: "fact", or "rumor" for unconfirmed claims, or "possible" for plans and threats that haven't happened.
             session: When it became true, if earlier than the latest session (a recap's number, writing up the past).
         """
-        e = world.resolve(entity, kind)
-        if e is None:
-            if not kind:
+        e = _entity(entity, kind)
+        if isinstance(e, str):
+            if not e.startswith("No entity"):
+                return e
+            if not kind or entity.strip().startswith("#"):
                 return f"No entity called {entity!r}. Check find_entities, or pass kind to create it."
             e = world.ensure_entity(entity, kind)
         if modality not in ("fact", "rumor", "possible"):
@@ -794,8 +849,10 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
 
     def _resolve_all(names: list[str]) -> list[int] | str:
         """Entities by name or alias, or a message naming the ones that aren't anyone."""
-        found = {n: world.resolve(n) for n in names}
-        if missing := [n for n, e in found.items() if e is None]:
+        found = {n: _entity(n) for n in names}
+        if ambiguous := [e for e in found.values() if isinstance(e, str) and not e.startswith("No entity")]:
+            return ambiguous[0]
+        if missing := [n for n, e in found.items() if isinstance(e, str)]:
             return f"No entity called {', '.join(map(repr, missing))}. Check find_entities, or record_fact to add one."
         return [e["id"] for e in found.values()]
 
@@ -814,9 +871,23 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
 
     # -- names ---------------------------------------------------------------
 
-    def _entity(name: str) -> dict[str, Any] | str:
-        e = world.resolve(name)
-        return e if e else f"No entity called {name!r}. Try find_entities."
+    def _entity(name: str, kind: str | None = None, alias: str | None = None) -> dict[str, Any] | str:
+        """The entity `name` means ("#1234" by its id), or a message: that there's none, or, when the
+        name is several things', which (to call again with "#id"). With `alias`, only those that
+        go by that name count."""
+        e, candidates = world.pick(name, kind)
+        if e is None and alias is not None and candidates:
+            having = [c for c in candidates if alias.strip().lower() in
+                      (a.lower() for a in (world.entity(c["id"]) or {}).get("aliases", []))]
+            if len(having) == 1:
+                return world.entity(having[0]["id"])
+            candidates = having or candidates
+        if e is not None:
+            return e
+        if candidates:
+            return (f"{name!r} could be any of these; say which with its id, as \"#{candidates[0]['id']}\":\n"
+                    + _json(candidates))
+        return f"No entity called {name!r}. Try find_entities."
 
     def set_alias(entity: str, alias: str, party_knows: bool = True, session: int | None = None) -> str:
         """Give an entity another name it goes by, or change whether the party knows it by that name.
@@ -827,7 +898,7 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         then set it again with party_knows true.
 
         Args:
-            entity: The entity, by its name or an alias.
+            entity: The entity, by its name or an alias, or "#id" (from find_entities or lookup).
             alias: The other name.
             party_knows: Whether the party knows it by this name.
             session: When they learned it, if earlier than the latest session.
@@ -851,10 +922,10 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         the DM doesn't need (set_alias with party_knows false hides one instead).
 
         Args:
-            entity: The entity, by its name or another alias.
+            entity: The entity, by its name or another alias, or "#id".
             alias: The name to remove.
         """
-        e = _entity(entity)
+        e = _entity(entity, alias=alias)
         if isinstance(e, str):
             return e
         if world.remove_alias(e["id"], alias):
@@ -867,7 +938,7 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         own entity under the name the party knows.
 
         Args:
-            entity: The entity, by its name or an alias.
+            entity: The entity, by its name or an alias, or "#id" (from find_entities or lookup).
             name: Its name as it should be.
             keep_old_name: Keep the old name as an alias the party knows (when it's still a name it goes by).
         """
@@ -897,7 +968,7 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         for a duplicate with its own history, merge_entities keeps both.
 
         Args:
-            entity: The entity, by its name or an alias.
+            entity: The entity, by its name or an alias, or "#id" (from find_entities or lookup).
         """
         e = _entity(entity)
         if isinstance(e, str):
@@ -920,8 +991,8 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         user, and call again with confirm=true once they agree.
 
         Args:
-            keep: The entity that stays, by its name or an alias.
-            merge: The duplicate, by its name or an alias.
+            keep: The entity that stays, by its name or an alias, or "#id" (from find_entities or lookup).
+            merge: The duplicate, by its name or an alias, or "#id" (from find_entities or lookup).
             confirm: True to merge; leave out to see what would move.
         """
         k, m = _entity(keep), _entity(merge)
@@ -937,14 +1008,23 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
             return f"Not merged: {err}."
         if confirm:
             world.merge(k["id"], m["id"])
-        moves = [f"{p['facts']} facts" + (f" ({p['book_facts']} from the reference material)" if p["book_facts"] else ""),
-                 f"{p['journal_entries']} journal entries"]
-        if p["aliases"]:
-            moves.append("its names " + ", ".join(map(repr, p["aliases"])))
+        book = [f"{p['book_facts']} from the reference material"] if p["book_facts"] else []
+        if campaign.spoiler_safe:  # a player hears of what the party knows, and nothing of the rest, not even how much
+            moves = [f"the {p['facts']} facts the party knows" + (f" ({book[0]})" if book else "")]
+        else:
+            book += [f"{p['hidden_facts']} the party doesn't know"] if p["hidden_facts"] else []
+            moves = [f"{p['facts']} facts" + (f" ({', '.join(book)})" if book else "")]
+        moves.append(f"{p['journal_entries']} journal entries")
+        if known := [a for a in p["aliases"] if a not in p.get("secret_aliases", [])]:
+            moves.append("its names " + ", ".join(map(repr, known)))
+        if p.get("secret_aliases"):
+            moves.append("among them names the party doesn't know: " + ", ".join(map(repr, p["secret_aliases"])))
         if p["inventory"]:
             moves.append(f"{p['inventory']} inventory entries")
         if p["character"]:
             moves.append("its character sheet")
+        if campaign.spoiler_safe:
+            moves.append("and anything the party hasn't learned about it")
         then = f"{m['name']!r} becomes an alias of {k['name']}" + (
             "" if p["name_known_from"] is not None else " that the party doesn't know (they haven't heard of it)")
         if p["clashes"]:
@@ -962,7 +1042,7 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
 
         Args:
             fact_id: The fact_id shown by lookup (or hidden_facts).
-            to: The entity it's about, by its name or an alias.
+            to: The entity it's about, by its name or an alias, or "#id" (from find_entities or lookup).
         """
         e = _entity(to)
         if isinstance(e, str):
@@ -995,11 +1075,14 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
 
         Args:
             text: What happened, in past tense, naming who was involved.
-            entities: Names or aliases of the entities involved.
+            entities: Names or aliases (or "#id"s) of the entities involved.
             session: When it happened, if earlier than the latest session (a recap's number).
             before: The id of the entry (from recent_journal) it happened just before; it goes in that entry's session.
         """
-        ids = [e["id"] for e in (world.resolve(n) for n in entities or []) if e]
+        found = [_entity(n) for n in entities or []]
+        if ambiguous := [e for e in found if isinstance(e, str) and not e.startswith("No entity")]:
+            return ambiguous[0]
+        ids = [e["id"] for e in found if not isinstance(e, str)]  # who isn't in the world yet goes unnamed
         where = _entry_place(before, session)
         if isinstance(where, str):
             return where
@@ -1381,6 +1464,7 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         hidden_facts,
         find_entities,
         timeline,
+        check_consistency,
         stat_block,
         rules,
         spells,

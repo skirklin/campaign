@@ -53,7 +53,8 @@ TREASURE = "Treasure: "  # starts the statement of each thing of value the book 
 # Attributes too long to list among an entity's current values. "mechanics" is an item's
 # definition, what it does for whoever has it equipped (charsheet.ItemMechanics, as JSON).
 BULKY = ("stat_block", "read_aloud", "mechanics")
-USES_STAT_BLOCK = "uses_stat_block"  # the name of the creature whose stat block an entity runs on
+USES_STAT_BLOCK = "uses_stat_block"
+DEAD = ("dead", "destroyed", "killed", "slain", "deceased")  # statuses that end someone's part in a quest  # the name of the creature whose stat block an entity runs on
 
 
 def _singulars(name: str) -> list[str]:
@@ -225,9 +226,10 @@ class World:
         return e
 
     def resolve(self, name: str, kind: str | None = None, every_alias: bool = False) -> dict[str, Any] | None:
-        """The entity called `name`, by canonical name or alias; same kind preferred.
+        """The entity called `name` ("#1234" is the entity with that id), by canonical name or alias;
+        same kind preferred. Where several are, see pick, which says so instead of choosing.
 
-        In a player's view, aliases from DM-only material don't count, unless
+        In a player's view, only what the party knows of answers, by names they know it by, unless
         `every_alias` (for matching the book's own entries when applying it).
         """
         rows = self._named(name, every_alias)
@@ -236,14 +238,61 @@ class World:
         best = next((r for r in rows if r["kind"] == kind), rows[0])
         return self.entity(best["id"])
 
+    def pick(self, name: str, kind: str | None = None) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        """The one entity `name` means, or, when it could be several, None and those it could be
+        (`candidates`), so a caller asks rather than guesses.
+
+        `name` means one entity when it's "#id", or when it's one entity's own name (of `kind`, if
+        given and any is), or when only one entity answers to it at all. Several things with the
+        same own name, or an alias several share and nobody's name, are ambiguous.
+        """
+        rows = self._named(name)
+        if kind and (same := [r for r in rows if r["kind"] == kind]):
+            rows = same
+        own = [r for r in rows if r["own"]]
+        if len(own) == 1:
+            return self.entity(own[0]["id"]), []
+        if len(rows) == 1:
+            return self.entity(rows[0]["id"]), []
+        return None, [self.candidate(r["id"]) for r in rows]
+
+    def candidate(self, entity_id: int) -> dict[str, Any]:
+        """An entity in brief, to choose it from others called the same: its id, kind, name, the names
+        this viewer knows it by, and what it is."""
+        e = self.entity(entity_id)
+        about = self.conn.execute(
+            f"SELECT f.statement FROM facts f JOIN runs r ON r.id = f.run_id WHERE f.entity_id = ?"
+            f" AND f.attribute IS NULL AND f.modality = 'fact' AND f.valid_to IS NULL{self._visible(None)[0]}"
+            " ORDER BY r.kind = 'book' DESC, f.valid_from, f.id LIMIT 1", (entity_id, *self._visible(None)[1]),
+        ).fetchone()
+        out = {"id": e["id"], "kind": e["kind"], "name": e["name"]}
+        if e["aliases"]:
+            out["aliases"] = e["aliases"][:6]
+        if about:
+            out["about"] = about[0] if len(about[0]) <= 160 else about[0][:157] + "…"
+        return out
+
+    def visible(self, entity_id: int) -> bool:
+        """Whether this viewer may know the world has this entity (see _visible_entities)."""
+        clause, params = self._visible_entities()
+        return self.conn.execute(f"SELECT 1 FROM entities e WHERE e.id = ? AND e.campaign_id = ?{clause}",
+                                 (entity_id, self.campaign.id, *params)).fetchone() is not None
+
     def _named(self, name: str, every_alias: bool = False) -> list[sqlite3.Row]:
-        """Every entity called `name`, by canonical name or alias: its own name before someone's alias."""
+        """Every entity called `name`, by canonical name or alias, that this viewer may know of: its
+        own name before someone's alias (`own` says which). "#1234" is the entity with that id."""
+        if m := re.fullmatch(r"#\s*(\d+)", name.strip()):
+            visible, params = ("", []) if every_alias else self._visible_entities()
+            return self.conn.execute(
+                f"SELECT e.id, e.kind, 1 AS own FROM entities e WHERE e.id = ? AND e.campaign_id = ?{visible}",
+                (int(m.group(1)), self.campaign.id, *params)).fetchall()
         alias_filter = "" if every_alias else self._alias_filter
+        visible, params = ("", []) if every_alias else self._visible_entities()
         return self.conn.execute(
-            "SELECT e.id, e.kind FROM entities e WHERE e.campaign_id = ? AND (e.name = ? COLLATE NOCASE"
-            f" OR e.id IN (SELECT entity_id FROM aliases WHERE alias = ?{alias_filter}))"
-            " ORDER BY e.name = ? COLLATE NOCASE DESC, e.id",
-            (self.campaign.id, name.strip(), name.strip(), name.strip()),
+            "SELECT e.id, e.kind, e.name = ? COLLATE NOCASE AS own FROM entities e WHERE e.campaign_id = ?"
+            f" AND (e.name = ? COLLATE NOCASE OR e.id IN (SELECT entity_id FROM aliases WHERE alias = ?{alias_filter})){visible}"
+            " ORDER BY own DESC, e.id",
+            (name.strip(), self.campaign.id, name.strip(), name.strip(), *params),
         ).fetchall()
 
     def creature(self, name: str, exclude: set[int] = frozenset()) -> dict[str, Any] | None:
@@ -260,11 +309,14 @@ class World:
         found = self.resolve(name, kind)
         if found:
             return found
+        # One of that kind and name this viewer doesn't know of is still the one (names are unique by kind).
         with self.conn:
-            entity_id = self.conn.execute(
-                "INSERT INTO entities (campaign_id, kind, name, created_at) VALUES (?, ?, ?, ?)",
+            self.conn.execute(
+                "INSERT OR IGNORE INTO entities (campaign_id, kind, name, created_at) VALUES (?, ?, ?, ?)",
                 (self.campaign.id, kind, name.strip(), now()),
-            ).lastrowid
+            )
+        entity_id = self.conn.execute("SELECT id FROM entities WHERE campaign_id = ? AND kind = ? AND name = ?",
+                                      (self.campaign.id, kind, name.strip())).fetchone()[0]
         return self.entity(entity_id)
 
     def character_entity(self, name: str, character_id: int) -> int:
@@ -329,10 +381,11 @@ class World:
             ).rowcount > 0
 
     def remove_alias(self, entity_id: int, alias: str) -> bool:
-        """The entity no longer answers to this name. False if it had no such alias."""
+        """The entity no longer answers to this name. False if it had no such alias (that this viewer knows)."""
         with self.conn:
             gone = self.conn.execute(
-                "DELETE FROM aliases WHERE entity_id = ? AND alias = ?", (entity_id, alias.strip())).rowcount > 0
+                f"DELETE FROM aliases WHERE entity_id = ? AND alias = ?{self._alias_filter}",
+                (entity_id, alias.strip())).rowcount > 0
         if gone:
             self._remove_orphans()
         return gone
@@ -349,7 +402,8 @@ class World:
                 self.conn.execute("UPDATE entities SET name = ? WHERE id = ?", (name, entity_id))
                 self.conn.execute("DELETE FROM aliases WHERE entity_id = ? AND alias = ?", (entity_id, name))
         except sqlite3.IntegrityError:
-            raise ValueError(f"another {e['kind']} is already called {name!r}") from None
+            raise ValueError(f"another {e['kind']} is already called {name!r}" if not self.campaign.spoiler_safe
+                             else f"{name!r} can't be its name") from None
         return self.entity(entity_id)
 
     def deletable(self, entity_id: int) -> str | None:
@@ -403,35 +457,43 @@ class World:
         ).fetchone()[0]
 
     def merge_preview(self, keep_id: int, other_id: int) -> dict[str, Any]:
-        """What merging `other` into `keep` would do, changing nothing (see merge). Raises as merge does."""
+        """What merging `other` into `keep` would do, changing nothing (see merge), as this viewer may
+        see it: in a player's view, only the facts and names the party knows are counted and named,
+        so the preview gives away nothing the party hasn't learned. Raises as merge does."""
         keep, other = self._merge_pair(keep_id, other_id)
+        clause, params = self._visible(None)
 
-        def count(sql: str) -> int:
-            return self.conn.execute(sql, {"o": other_id}).fetchone()[0]
+        def count(sql: str, filtered: bool = False) -> int:
+            return self.conn.execute(sql, (other_id, *(params if filtered else []))).fetchone()[0]
 
-        current = {r["attribute"]: r for r in self.conn.execute(
-            "SELECT attribute, value, valid_from, entity_id FROM facts WHERE entity_id IN (?, ?) AND attribute IS NOT NULL"
-            " AND valid_to IS NULL AND modality = 'fact' ORDER BY valid_from, id", (keep_id, other_id))}
-        clashes = [r["attribute"] for r in self.conn.execute(
-            "SELECT DISTINCT a.attribute FROM facts a JOIN facts b ON a.attribute = b.attribute"
-            " WHERE a.entity_id = ? AND b.entity_id = ? AND a.valid_to IS NULL AND b.valid_to IS NULL"
-            " AND a.modality = 'fact' AND b.modality = 'fact'", (keep_id, other_id))]
-        return {
+        current = (f"SELECT f.attribute, f.value, f.entity_id FROM facts f WHERE f.entity_id = ? AND f.attribute IS NOT NULL"
+                   f" AND f.valid_to IS NULL AND f.modality = 'fact'{clause}")
+        mine = {r["attribute"]: r["value"] for r in self.conn.execute(current, (keep_id, *params))}
+        theirs = {r["attribute"]: r["value"] for r in self.conn.execute(current, (other_id, *params))}
+        newest = {r["attribute"]: r["value"] for r in self.conn.execute(
+            f"SELECT f.attribute, f.value FROM facts f WHERE f.entity_id IN (?, ?) AND f.attribute IS NOT NULL"
+            f" AND f.valid_to IS NULL AND f.modality = 'fact'{clause} ORDER BY f.valid_from, f.id",
+            (keep_id, other_id, *params))}
+        out = {
             "keep": keep, "other": other,
-            "facts": count("SELECT count(*) FROM facts WHERE entity_id = :o"),
+            "facts": count(f"SELECT count(*) FROM facts f WHERE f.entity_id = ?{clause}", True),
             "book_facts": count("SELECT count(*) FROM facts f JOIN runs r ON r.id = f.run_id"
-                                " WHERE f.entity_id = :o AND r.kind = 'book'"),
-            "hidden_facts": count("SELECT count(*) FROM facts WHERE entity_id = :o AND party_knows_from IS NULL"),
+                                f" WHERE f.entity_id = ? AND r.kind = 'book'{clause}", True),
             "aliases": [r["alias"] for r in self.conn.execute(
-                "SELECT alias FROM aliases WHERE entity_id = ? ORDER BY id", (other_id,))],
+                f"SELECT alias FROM aliases WHERE entity_id = ?{self._alias_filter} ORDER BY id", (other_id,))],
             "name_known_from": self._name_known_from(other_id),
-            "journal_entries": count("SELECT count(*) FROM event_entities WHERE entity_id = :o"),
-            "inventory": count("SELECT count(*) FROM holdings WHERE :o IN (holder_id, item_id)")
-                         + count("SELECT count(*) FROM purses WHERE holder_id = :o"),
-            "character": count("SELECT count(*) FROM characters WHERE entity_id = :o") > 0,
+            "journal_entries": count("SELECT count(*) FROM event_entities WHERE entity_id = ?"),
+            "inventory": count("SELECT count(*) FROM holdings WHERE ? IN (holder_id, item_id)")
+                         + count("SELECT count(*) FROM purses WHERE holder_id = ?"),
+            "character": count("SELECT count(*) FROM characters WHERE entity_id = ?") > 0,
             # Where both have a current value, the newer one stays current.
-            "clashes": {a: current[a]["value"] for a in clashes},
+            "clashes": {a: newest[a] for a in mine if a in theirs},
         }
+        if not self.campaign.spoiler_safe:  # the DM's view: what the party doesn't know of it, too
+            out["hidden_facts"] = count("SELECT count(*) FROM facts WHERE entity_id = ? AND party_knows_from IS NULL")
+            out["secret_aliases"] = [r["alias"] for r in self.conn.execute(
+                "SELECT alias FROM aliases WHERE entity_id = ? AND party_knows_from IS NULL ORDER BY id", (other_id,))]
+        return out
 
     def merge(self, keep_id: int, other_id: int) -> dict[str, Any]:
         """Fold `other` into `keep`: its facts (the book's too), names, journal entries, character
@@ -815,7 +877,7 @@ class World:
             f" (SELECT group_concat(alias, '; ') FROM aliases WHERE entity_id = e.id{self._alias_filter}) AS aliases,"
             f" (SELECT count(*) FROM facts f WHERE f.entity_id = e.id AND f.valid_to IS NULL{clause}) AS current_facts,"
             f" (SELECT count(*) FROM facts f WHERE f.entity_id = e.id AND f.valid_to IS NOT NULL{clause}) AS past_facts,"
-            " (SELECT count(*) FROM facts f JOIN runs r ON r.id = f.run_id WHERE f.entity_id = e.id AND r.kind != 'book')"
+            f" (SELECT count(*) FROM facts f JOIN runs r ON r.id = f.run_id WHERE f.entity_id = e.id AND r.kind != 'book'{clause})"
             " + (SELECT count(*) FROM event_entities WHERE entity_id = e.id) AS table_activity,"
             f" (SELECT json_group_object(f.attribute, f.value) FROM facts f WHERE f.entity_id = e.id"
             f"  AND f.valid_to IS NULL AND f.attribute IS NOT NULL AND f.attribute NOT IN {tuple(BULKY)}"
@@ -835,7 +897,7 @@ class World:
             "  ) ORDER BY n DESC, at DESC LIMIT 1) AS latest"
             " FROM entities e WHERE e.campaign_id = ?"
         )
-        args = params * 5 + [self.campaign.id]  # one per {clause} above
+        args = params * 6 + [self.campaign.id]  # one per {clause} above
         if kind:
             sql += " AND e.kind = ?"
             args.append(kind)
@@ -860,9 +922,10 @@ class World:
         return out
 
     def lookup(self, name: str, as_of: int | None = None, limit: int = 3) -> list[dict[str, Any]]:
-        """Find entities by name or alias, then by partial name, then by what's said about them."""
-        hit = self.resolve(name)
-        ids = [hit["id"]] if hit else []
+        """Find entities by name or alias ("#id" for one by its id; every one a name is ambiguous
+        between), then by partial name, then by what's said about them."""
+        hit, candidates = self.pick(name)
+        ids = [hit["id"]] if hit else [c["id"] for c in candidates][:max(limit, 6)]
         if not ids:
             ids = [r["id"] for r in self.list(q=name)][:limit]
         if not ids:
@@ -988,6 +1051,87 @@ class World:
         return {"changes": sorted(changes.values(), key=lambda c: (rank.get(c["kind"], len(rank)), c["name"].lower())),
                 "inventory": inventory}
 
+    # -- consistency ----------------------------------------------------------------
+
+    def consistency(self) -> dict[str, list[dict[str, Any]]]:
+        """What in the record contradicts itself, as this viewer may see it (in a player's view, only
+        facts the party knows are checked or shown), each with the ids to fix it by:
+
+        - `several_current`: an attribute (each holds one value at a time) with more than one current value;
+        - `bad_dates`: facts that end before they begin, or are dated to sessions that don't exist;
+        - `inventory_holder`: things in the party's inventory whose world item's current `holder` is someone else;
+        - `quests_with_the_dead`: quests still active that name someone or something now dead or destroyed.
+        """
+        from .inventory import PARTY_NAMES
+
+        cid = self.campaign.id
+        clause, params = self._visible(None)
+        names = {r["id"]: r["name"] for r in self.conn.execute("SELECT id, name FROM entities WHERE campaign_id = ?", (cid,))}
+
+        def brief(r: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+            return {"fact_id": r["id"], "statement": r["statement"], "sessions": _span(r["valid_from"], r["valid_to"])}
+
+        current: dict[tuple[int, str], list[sqlite3.Row]] = {}
+        for r in self.conn.execute(
+            f"SELECT f.* FROM facts f WHERE f.campaign_id = ? AND f.attribute IS NOT NULL AND f.valid_to IS NULL"
+            f" AND f.modality = 'fact'{clause} ORDER BY f.entity_id, f.attribute, f.valid_from, f.id", (cid, *params)):
+            current.setdefault((r["entity_id"], r["attribute"]), []).append(r)
+        several = [{"entity_id": e, "entity": names[e], "attribute": a,
+                    "facts": [brief(r) | {"value": r["value"]} for r in rows]}
+                   for (e, a), rows in current.items() if len(rows) > 1]
+
+        sessions = {0} | {x["number"] for x in self.store.sessions(self.campaign)}
+        bad = []
+        for r in self.conn.execute(f"SELECT f.* FROM facts f WHERE f.campaign_id = ?{clause} ORDER BY f.id", (cid, *params)):
+            problems = []
+            if r["valid_to"] is not None and r["valid_to"] < r["valid_from"]:
+                problems.append("ends before it begins")
+            missing = sorted({n for n in (r["valid_from"], r["valid_to"], r["party_knows_from"])
+                              if n is not None and n not in sessions})
+            if missing:
+                problems.append("dated to session " + ", ".join(map(str, missing)) + ", which doesn't exist")
+            if problems:
+                bad.append({"entity_id": r["entity_id"], "entity": names[r["entity_id"]], **brief(r),
+                            "party_knows_from": r["party_knows_from"], "problem": "; ".join(problems)})
+
+        holders: dict[int, set[int | None]] = {}
+        for h in self.conn.execute("SELECT item_id, holder_id FROM holdings WHERE campaign_id = ? AND item_id IS NOT NULL", (cid,)):
+            holders.setdefault(h["item_id"], set()).add(h["holder_id"])
+        pcs = {r[0] for r in self.conn.execute("SELECT id FROM entities WHERE campaign_id = ? AND kind = 'pc'", (cid,))}
+        mismatched = []
+        for item, held in holders.items():
+            for r in self.conn.execute(
+                f"SELECT f.* FROM facts f WHERE f.entity_id = ? AND f.attribute = 'holder' AND f.valid_to IS NULL"
+                f" AND f.modality = 'fact'{clause}", (item, *params)):
+                value = (r["value"] or "").strip()
+                if value.lower() in PARTY_NAMES or "party" in value.lower().split():
+                    agrees = any(h is None or h in pcs for h in held)
+                else:
+                    agrees = bool({x["id"] for x in self._named(value)} & {h for h in held if h is not None})
+                if not agrees:
+                    mismatched.append({"item_id": item, "item": names[item], "holder_fact": brief(r) | {"value": r["value"]},
+                                       "inventory_holders": sorted(names.get(h, "the party") if h else "the party"
+                                                                   for h in held)})
+
+        dead = {r["entity_id"]: brief(r) | {"value": r["value"]} for r in self.conn.execute(
+            f"SELECT f.* FROM facts f WHERE f.campaign_id = ? AND f.attribute = 'status' AND f.valid_to IS NULL"
+            f" AND f.modality = 'fact' AND lower(f.value) IN {DEAD}{clause}", (cid, *params))}
+        quests = []
+        if dead:
+            index = self.links()
+            pattern = self.link_pattern(index["links"])
+            for q in self.conn.execute(
+                f"SELECT f.entity_id FROM facts f JOIN entities e ON e.id = f.entity_id WHERE f.campaign_id = ?"
+                f" AND e.kind = 'quest' AND f.attribute = 'status' AND f.valid_to IS NULL AND f.modality = 'fact'"
+                f" AND lower(f.value) = 'active'{clause}", (cid, *params)):
+                text = " ".join(f["statement"] for f in self.facts(q["entity_id"]) if f["valid_to"] is None)
+                named = {index["links"][m.group(0)] for m in pattern.finditer(text)} if pattern else set()
+                for e in sorted(named & dead.keys() - {q["entity_id"]}):
+                    quests.append({"quest_id": q["entity_id"], "quest": names[q["entity_id"]],
+                                   "entity_id": e, "entity": names[e], "status_fact": dead[e]})
+        return {"several_current": several, "bad_dates": bad, "inventory_holder": mismatched,
+                "quests_with_the_dead": quests}
+
     # -- the order of sessions ---------------------------------------------------
 
     def _can_renumber(self) -> None:
@@ -1023,13 +1167,29 @@ class World:
 
         ingests = [r for r in conn.execute(
             "SELECT id, source_id FROM runs WHERE campaign_id = ? AND kind = 'ingest' AND session = ?", (cid, number))]
+        clause, params = self._visible(None)
+
+        def facts(where: str) -> list[dict[str, Any]]:
+            return [dict(r) for r in conn.execute(
+                "SELECT f.id AS fact_id, f.entity_id, e.name AS entity, f.statement, f.attribute, f.value,"
+                " f.party_knows_from FROM facts f JOIN entities e ON e.id = f.entity_id"
+                f" WHERE f.campaign_id = ? AND {where} ORDER BY e.name, f.id", (cid, number, number))]
+
         out: dict[str, Any] = {
             "session": number,
-            "facts": count("SELECT count(*) FROM facts WHERE campaign_id = ? AND valid_from = ?", number),
-            "reopened": count("SELECT count(*) FROM facts WHERE campaign_id = ? AND valid_to = ? AND valid_from < ?",
-                              number, number),
-            "unlearned": count("SELECT count(*) FROM facts WHERE campaign_id = ? AND party_knows_from = ?"
-                               " AND valid_from < ?", number, number),
+            # In a player's view, only what the party knows is counted.
+            "facts": conn.execute(f"SELECT count(*) FROM facts f WHERE f.campaign_id = ? AND f.valid_from = ?{clause}",
+                                  (cid, number, *params)).fetchone()[0],
+            # What ended in it and is true again, and what the party learned in it and won't know: each
+            # with its entity and statement, for the caller to show as its viewer may see them.
+            "reopened": [f | {"current": not (f["attribute"] and conn.execute(
+                "SELECT 1 FROM facts WHERE campaign_id = ? AND entity_id = ? AND attribute = ? AND valid_from > ?",
+                (cid, f["entity_id"], f["attribute"], number)).fetchone())}
+                for f in facts("f.valid_to = ? AND f.valid_from < ?")],
+            "unlearned": facts("f.party_knows_from = ? AND f.valid_from < ?"),
+            "unlearned_names": [dict(r) for r in conn.execute(
+                "SELECT a.entity_id, e.name AS entity, a.alias FROM aliases a JOIN entities e ON e.id = a.entity_id"
+                " WHERE e.campaign_id = ? AND a.party_knows_from = ? ORDER BY e.name, a.id", (cid, number))],
             "events": count("SELECT count(*) FROM events WHERE campaign_id = ? AND session = ?", number),
             "uploads": len(ingests),
             "inventory": count("SELECT count(*) FROM inventory_log WHERE campaign_id = ? AND session = ?", number),
@@ -1091,18 +1251,21 @@ class World:
         renumber = lambda n: moves.get(n, n)  # noqa: E731
         backwards = [
             r for r in self.conn.execute(
-                "SELECT f.id, f.statement, f.valid_from, f.valid_to, e.name FROM facts f"
+                "SELECT f.id, f.statement, f.valid_from, f.valid_to, f.party_knows_from, e.name FROM facts f"
                 " JOIN entities e ON e.id = f.entity_id WHERE f.campaign_id = ? AND f.valid_to IS NOT NULL"
                 " ORDER BY f.id", (self.campaign.id,))
             if renumber(r["valid_from"]) > renumber(r["valid_to"])
         ]
         if backwards:
-            raise ValueError(
-                "that would end facts before they began: " + "; ".join(
-                    f"fact {r['id']} about {r['name']} ({r['statement']!r}) is true from session {r['valid_from']}"
-                    f" to {r['valid_to']}" for r in backwards[:10])
-                + (f"; and {len(backwards) - 10} more" if len(backwards) > 10 else "")
-                + ". Correct those facts' sessions first (retract and record them again), then move it")
+            # A player reads only what the party knows; the rest is said to be there, not what it is.
+            shown = [r for r in backwards if not self.campaign.spoiler_safe
+                     or (r["party_knows_from"] is not None and r["party_knows_from"] <= self.now)]
+            parts = [f"fact {r['id']} about {r['name']} ({r['statement']!r}) is true from session {r['valid_from']}"
+                     f" to {r['valid_to']}" for r in shown[:10]]
+            parts += [f"{len(shown) - 10} more"] if len(shown) > 10 else []
+            parts += ["facts the party doesn't know"] if len(shown) < len(backwards) else []
+            raise ValueError("that would end facts before they began: " + "; ".join(parts)
+                             + ". Correct those facts' sessions first (retract and record them again), then move it")
         self.store.renumber_sessions(self.campaign, moves)
         return moves
 
@@ -1335,11 +1498,16 @@ def _page_list(pages: list[int], most: int = 6) -> str:
     return shown if len(pages) <= most else f"{shown} (+{len(pages) - most} more)"
 
 
+def _span(valid_from: int, valid_to: int | None) -> str:
+    """The sessions a fact holds for: "3-7", or "5-" while it's still true."""
+    return f"{valid_from}-{'' if valid_to is None else valid_to}"
+
+
 def _brief(f: dict[str, Any]) -> dict[str, Any]:
     out = {
         "fact_id": f["id"],
         "statement": f["statement"],
-        "sessions": f"{f['valid_from']}-{'' if f['valid_to'] is None else f['valid_to']}",
+        "sessions": _span(f["valid_from"], f["valid_to"]),
         "source": _origin(f) + (f" p. {_page_list(f['pages'])}" if f["pages"] else ""),
     }
     if f["attribute"]:
