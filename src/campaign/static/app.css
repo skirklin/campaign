@@ -1362,3 +1362,4 @@ a.wiki:hover { color: var(--accent); text-decoration-color: currentColor; }
 ol.journal { margin: .2rem 0; padding-left: 1.3rem; }
 ol.journal li { padding: .15rem 0; }
 .session-page { display: flex; flex-direction: column; gap: .8rem; }
+.price-row { display: grid; grid-template-columns: 1fr 5rem; gap: .4rem; }

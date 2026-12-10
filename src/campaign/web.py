@@ -164,6 +164,13 @@ class HoldingMove(BaseModel):
     qty: int | None = None  # all of it if not given
 
 
+class HoldingSale(BaseModel):
+    price: dict[str, int]  # what it sold for, in all: {"gp": 500}
+    qty: int | None = None  # all of it if not given
+    buyer: str = ""  # who bought it, by name (added as an NPC if new); blank if nobody in particular
+    to_party: bool = False  # the price goes to the party's purse, not the seller's
+
+
 class CoinChange(BaseModel):
     holder: int | None = None
     currency: dict[str, int]  # gains positive, spending negative
@@ -1529,6 +1536,14 @@ def create_app(
         if src is None:
             must_hold(s, request, inv, to)
         return inventory_call(s, request, inv, lambda: inv.move(holding_id, to, body.qty))
+
+    @app.post("/api/campaigns/{slug}/inventory/items/{holding_id}/sell")
+    def sell_item(holding_id: int, body: HoldingSale, request: Request, inv: Inventory = Depends(inventory_dep),
+                  s: Store = Depends(store)) -> dict:
+        """Sell it: it leaves the party and the price arrives, as one change."""
+        must_hold(s, request, inv, holding_of(inv, holding_id)["holder_id"])
+        buyer = recipient(inv, None, body.buyer) if body.buyer.strip() else None
+        return inventory_call(s, request, inv, lambda: inv.sell(holding_id, body.price, body.qty, buyer, body.to_party))
 
     @app.put("/api/campaigns/{slug}/inventory/items/{holding_id}/definition")
     def define_item(holding_id: int, body: Definition, request: Request, inv: Inventory = Depends(inventory_dep),

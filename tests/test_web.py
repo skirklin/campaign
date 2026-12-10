@@ -377,6 +377,16 @@ def test_party_inventory(client):
     assert inv["log"][0]["text"] == "Vulkan took Potion of healing"
     assert client.post(f"{base}/items/999/move", json={"to": me}).status_code == 404
 
+    # Selling: out of their things, the price into the party's purse, the buyer named.
+    inv = client.post(f"{base}/items", json={"name": "Black pearl", "holder": me}).json()
+    pearl = next(i for i in inv["holders"][1]["items"] if i["name"] == "Black pearl")["id"]
+    assert client.post(f"{base}/items/{pearl}/sell", json={"price": {}}).status_code == 422
+    inv = client.post(f"{base}/items/{pearl}/sell", json={"price": {"gp": 500}, "buyer": "Dimitra", "to_party": True}).json()
+    assert "Black pearl" not in [i["name"] for i in inv["holders"][1]["items"]]
+    assert inv["holders"][0]["purse"]["gp"] == 500
+    assert inv["log"][0]["text"] == "Brannoc Ashvale sold Black pearl to Dimitra for 500 gp, into the party's purse"
+    client.post(f"{base}/coin", json={"currency": {"gp": -500}})
+
     # Tapped, an item says what it is: the rules for it, and its world item.
     potion = next(i for i in mine if i["name"] == "Potion of healing")
     about = client.get(f"{base}/items/{potion['id']}/about").json()

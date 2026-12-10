@@ -89,7 +89,8 @@ sources:
   party itself (loot nobody has claimed, the shared purse), a character, or
   someone they left it with (inventory). New loot goes in with add_items,
   held by the party unless someone took it; claiming, giving and putting
-  back are give_item; coin is change_coin. When the party takes treasure,
+  back are give_item; a sale is sell_item (the item goes, the price comes, in
+  one change); other coin is change_coin. When the party takes treasure,
   end its fact and add it. What an item does (bonuses, attunement, worth)
   is its definition in the world, shared by every copy: define_item.
   Changes of hands go through the inventory, not holder facts.
@@ -200,7 +201,8 @@ Work in this order:
    states the change outright (a level up, HP). Say in `reason` where it
    came from. Loot, purchases and coin go in the party's inventory: read it
    first (inventory), then add_items (held by the party unless someone
-   claimed it), give_item when something changes hands, change_coin for
+   claimed it), give_item when something changes hands, sell_item when
+   something is sold (never a removal plus coin), change_coin for other
    gold found or spent.
 7. Finish by calling finish_session exactly once with a short title and a
    recap of the whole session a player could read before the next one.
@@ -670,6 +672,8 @@ _DESCRIBE: dict[str, Callable[[dict[str, Any]], str]] = {
                  + (f" for {a['holder']}" if a.get("holder") not in (None, "party") else ""),
     "change_item": lambda a: "Changed an item" + (f": {a['reason']}" if a.get("reason") else ""),
     "give_item": lambda a: f"Gave an item to {a.get('to', '?')}",
+    "sell_item": lambda a: "Sold an item" + (f" to {a['buyer']}" if a.get("buyer") else "")
+                 + ": " + ", ".join(f"{v} {k}" for k, v in (a.get("price") or {}).items()),
     "change_coin": lambda a: f"Coin for {a.get('holder', '?')}" + (f" to {a['to']}" if a.get("to") else "")
                    + ": " + ", ".join(f"{v:+d} {k}" if not a.get("to") else f"{v} {k}" for k, v in (a.get("change") or {}).items()),
     "split_party_coin": lambda a: "Shared out the party's coin",

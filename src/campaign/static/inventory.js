@@ -2,7 +2,8 @@
 //
 // One list. The party's own things (loot nobody has claimed, the shared
 // purse) come first, then each character's, then anything left with someone
-// else. Claiming, giving and putting back all hand a thing to someone. An item
+// else. Claiming, giving and putting back all hand a thing to someone; selling
+// takes it out of the party's things and brings its price in. An item
 // that does something points at its world item's definition (its bonuses,
 // attunement, worth), shared by every copy; saying what it does is the
 // world's business, so it needs editor access, and the DM can keep it from
@@ -213,6 +214,40 @@ export class InventoryView {
     if (n) this.send("POST", `/items/${i.id}/move`, { to: to.to ?? null, to_name: to.to_name, qty: n });
   }
 
+  // Sell it: how many, for how much, to whom; the price goes to the seller, or the party's purse.
+  sellSheet(i, x) {
+    const qty = h("input", { type: "number", min: 1, max: i.qty, value: i.qty, "aria-label": "How many", inputmode: "numeric" });
+    const price = h("input", { type: "number", min: 1, required: true, "aria-label": "Price, in all", inputmode: "numeric",
+      placeholder: i.value_gp > 0 ? String(Math.round(i.value_gp * i.qty)) : "" });
+    const coin = h("select", { "aria-label": "Coin", value: "gp" }, COINS.map((c) => h("option", { value: c }, c)));
+    const buyer = h("input", { placeholder: "Who bought it (optional)", "aria-label": "Buyer" });
+    const toParty = h("input", { type: "checkbox" });
+    const worthLine = () => (i.value_gp > 0 ? `Worth ${worth(i.value_gp * (Number(qty.value) || i.qty))}` : "");
+    const hint = h("p.muted.small", worthLine());
+    qty.addEventListener("input", () => {
+      hint.textContent = worthLine();
+      if (i.value_gp > 0) price.placeholder = String(Math.round(i.value_gp * (Number(qty.value) || i.qty)));
+    });
+    const dialog = bottomSheet(`Sell ${i.name}`,
+      h("form.item-form.sell-form", {
+        onsubmit: async (e) => {
+          e.preventDefault();
+          const amount = Math.trunc(Number(price.value) || 0);
+          if (amount < 1) return price.focus();
+          const n = Math.max(1, Math.min(i.qty, Math.trunc(Number(qty.value) || i.qty)));
+          const body = { price: { [coin.value]: amount }, qty: n, buyer: buyer.value.trim(), to_party: toParty.checked };
+          if (await this.send("POST", `/items/${i.id}/sell`, body)) dialog.close();
+        },
+      },
+        i.qty > 1 && h("label.field", h("span", `How many (of ${i.qty})`), qty),
+        h("label.field", h("span", "For, in all"), h("div.price-row", price, coin)),
+        hint,
+        h("label.field", h("span", "To"), buyer),
+        x.id !== null && h("label.play-toggle", toParty, "Into the party's purse"),
+        h("div.hp-buttons", h("button.primary", { type: "submit" }, "Sell"))));
+    price.focus();
+  }
+
   async split() {
     if (!confirm("Share the party's coin evenly among the characters? What doesn't divide stays with the party.")) return;
     this.send("POST", "/coin/split");
@@ -265,11 +300,12 @@ export class InventoryView {
             if (n) this.send("POST", `/items/${i.id}/move`, { to: null, qty: n });
           }),
         }, "Put back"),
-        x.can_edit && h("button", { onclick: () => after(dialog, () => this.give(i, x)) }, "Give…")),
+        x.can_edit && h("button", { onclick: () => after(dialog, () => this.give(i, x)) }, "Give…"),
+        x.can_edit && h("button", { onclick: () => after(dialog, () => this.sellSheet(i, x)) }, "Sell…")),
       h("div.hp-buttons.second",
         x.can_edit && h("button", { onclick: () => after(dialog, () => this.editSheet(i)) }, "Edit"),
         this.data.can_define && !(i.item && !i.item.id) && h("button", { onclick: () => after(dialog, () => this.defineSheet(i)) },
-          i.item?.defined || i.item?.secret ? "What it does…" : "Make it do something…")));
+          "Bonuses & attunement…")));
     api("GET", `${this.base}/items/${i.id}/about`).then(
       (a) => about.replaceChildren(...this.aboutParts(a, i, () => dialog.close())),
       () => about.replaceChildren());
@@ -312,7 +348,7 @@ export class InventoryView {
 
   editSheet(i) {
     this.itemForm(i.name, i, (next) => this.send("PATCH", `/items/${i.id}`, next),
-      () => confirm(`Remove ${i.name} from the party's things (sold, used up, lost)?`) && this.send("DELETE", `/items/${i.id}`));
+      () => confirm(`Remove ${i.name} from the party's things (used up, lost)? A sale is Sell…, so its price comes in too.`) && this.send("DELETE", `/items/${i.id}`));
   }
 
   itemForm(title, item, save, remove = null) {
@@ -363,7 +399,9 @@ export class InventoryView {
     const value = h("input", { type: "number", min: 0, step: "any", value: draft.value_gp || "", placeholder: "gp each",
       "aria-label": "Worth, in gold pieces each", onchange: (e) => (draft.value_gp = Math.max(0, Number(e.target.value) || 0)) });
     const dialog = bottomSheet(`What ${i.name} does`,
-      h("p.muted.small", "This is what the item is in the world, shared by every one the party has: change it here and it changes for all of them."),
+      h("p.muted.small", "For an item with magic or other effects: what it adds to the sheet of whoever has it equipped (AC, saves,"
+        + " attacks…), whether it needs attunement, and what it's worth. It's kept once for the item, so every one the party"
+        + " has follows it."),
       h("label.field", h("span", "It is"), name),
       h("span.muted.small", "While equipped it adds"),
       rows,

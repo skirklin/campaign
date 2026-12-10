@@ -235,6 +235,37 @@ def test_items_are_defined_once_and_counted_from_what_is_equipped(store):
     assert [i.name for i in inv.carried(inv.character_holder(other))] == [i.name for i in file.inventory]
 
 
+def test_selling(store):
+    """A sale is one change: the item leaves the party, its price arrives, and the log names the buyer."""
+    camp = store.create_campaign("Market", "dm")
+    inv = Inventory(store, camp)
+    cid = inv.character_holder(store.create_character(CharacterSheet(name="Cid").model_dump(), camp.id))
+    pearl = inv.add("Black pearl", 1, cid, value_gp=500)
+    arrows = inv.add("Arrows", 20, cid)
+    merchant = inv.resolve_holder("Dimitra the merchant")
+
+    assert inv.sell(pearl, {"gp": 550}, buyer=merchant, reason="haggled") == (
+        "Cid sold Black pearl to Dimitra the merchant for 550 gp (haggled)")
+    assert [h["name"] for h in inv.holdings(cid)] == ["Arrows"] and inv.holdings(merchant) == []  # theirs now
+    assert inv.purse(cid)["gp"] == 550
+    sold = inv.log(merchant, everyone=False)[0]  # on the buyer's timeline
+    assert "sold Black pearl" in sold["text"]
+
+    # Part of a stack, the price into the party's purse, nobody in particular buying.
+    assert inv.sell(arrows, {"sp": 5}, qty=10, to_party=True) == "Cid sold Arrows ×10 for 5 sp, into the party's purse"
+    assert inv.holdings(cid)[0]["qty"] == 10 and inv.purse(None)["sp"] == 5 and inv.purse(cid)["sp"] == 0
+
+    for bad, match in [({}, "what it sold for"), ({"gp": -1}, "what it sold for"), ({"gems": 3}, "coins are")]:
+        with pytest.raises(InventoryError, match=match):
+            inv.sell(arrows, bad)
+    with pytest.raises(InventoryError, match="only 10"):
+        inv.sell(arrows, {"gp": 1}, qty=11)
+    brannoc = inv.character_holder(store.create_character(CharacterSheet(name="Brannoc").model_dump(), camp.id))
+    with pytest.raises(InventoryError, match="in the party"):
+        inv.sell(arrows, {"gp": 1}, buyer=brannoc)
+    assert inv.holdings(cid)[0]["qty"] == 10  # nothing changed
+
+
 def test_party_inventory_tools(store):
     store.create_campaign("Loot", "dm")
     t = tools(store, "loot")
@@ -247,6 +278,9 @@ def test_party_inventory_tools(store):
     party = everything["holders"][0]
     assert party["purse"] == {"gp": 340} and party["items"][0] == {"id": 1, "name": "Silver mirror", "value_gp": 25}
     assert t["give_item"](item_id=2, to="Agrippa", qty=1) == "Agrippa took Potion of healing"
+    assert t["sell_item"](item_id=2, price={"gp": 50}, buyer="Morgantha") == (
+        "The party sold Potion of healing to Morgantha for 50 gp")
+    assert "Not done" in t["sell_item"](item_id=3, price={"gp": 1}, buyer="party")
     assert "AC" not in t["define_item"](name="Ring of Protection", item_id=1, requires_attunement=True,
                                         bonuses=[{"target": "ac", "amount": 1}], value_gp=3500)
     mirror = json.loads(t["inventory"]())["holders"][0]["items"][0]
