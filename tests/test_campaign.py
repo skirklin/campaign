@@ -461,6 +461,102 @@ def test_recaps_put_past_play_on_the_same_timeline(store):
     assert store.next_ingest_session(camp) == 3
 
 
+def test_journal_entries_go_where_they_happened(store):
+    """Backfilling: an entry written up later goes before ones already there, or moves to its session."""
+    store.create_campaign("Odyssey", "dm")
+    t = tools(store, "odyssey")
+    t["add_recap"](title="The call", summary="The boar hunt.")
+    t["add_recap"](title="Estoria", summary="The Great Labors.")
+    t["record_fact"](entity="Versi", kind="npc", statement="Versi is a priestess.", session=1)
+    t["record_fact"](entity="Agrippa", kind="pc", statement="Agrippa is a fighter.", session=1)
+
+    def journal(session=None):
+        return [(e["session"], e["text"]) for e in json.loads(t["recent_journal"](session=session))]
+
+    first = int(t["add_journal_entry"](text="They hunted the boar.", session=1).split()[2])
+    third = int(t["add_journal_entry"](text="They freed Versi.", session=1).split()[2])
+    labors = int(t["add_journal_entry"](text="They met the Oracle.", session=2).split()[2])
+    assert t["add_journal_entry"](text="They reached the temple.", before=third) == \
+        f"Logged event {third + 2} in session 1, just before entry {third}."
+    assert journal(1) == [(1, "They hunted the boar."), (1, "They reached the temple."), (1, "They freed Versi.")]
+    assert "is in session 1, not 2" in t["add_journal_entry"](text="x", session=2, before=third)
+    assert "No journal entry 99" in t["add_journal_entry"](text="x", before=99)
+
+    # Meeting the Oracle was in the first recap, after the boar hunt; then to the end of session 2 again.
+    assert t["move_journal_entry"](labors, before=third) == f"Journal entry {labors} is now in session 1, just before entry {third}."
+    assert journal() == [(1, "They hunted the boar."), (1, "They reached the temple."), (1, "They met the Oracle."),
+                         (1, "They freed Versi.")]
+    t["move_journal_entry"](first, session=1)  # to the end of its own session
+    assert journal(1)[-1] == (1, "They hunted the boar.")
+    t["move_journal_entry"](labors, session=2)
+    assert journal(2) == [(2, "They met the Oracle.")]
+    assert "can't go before itself" in t["move_journal_entry"](labors, before=labors)
+    assert "No journal entry 99" in t["move_journal_entry"](99, session=1)
+    assert "no session 7" in t["move_journal_entry"](labors, session=7)
+
+    # Who an entry names can be put right too.
+    assert t["edit_journal_entry"](third, entities=["Versi", "Agrippa"]) == f"Journal entry {third} rewritten."
+    entry = next(e for e in json.loads(t["recent_journal"]()) if e["id"] == third)
+    assert (entry["text"], {e["name"] for e in entry["entities"]}) == ("They freed Versi.", {"Versi", "Agrippa"})
+    assert "No entity called 'Nobody'" in t["edit_journal_entry"](third, entities=["Nobody"])
+    assert "needs text" in t["edit_journal_entry"](third, text=" ")
+
+
+def test_sessions_are_put_in_the_order_they_were_played(store):
+    """A recap can go before sessions already recorded, and a session can be moved, with all that's dated to it."""
+    from campaign.world import World
+
+    camp = store.create_campaign("Odyssey", "dm")
+    t = tools(store, "odyssey")
+    world = World(store, camp)
+    t["add_recap"](title="The call", summary="The boar hunt.")
+    t["add_recap"](title="Estoria", summary="The Great Labors.")
+    t["add_recap"](title="Home", summary="Back to Ithaca.")
+    t["record_fact"](entity="Versi", kind="npc", statement="Versi is in Estoria.", attribute="location",
+                     value="Estoria", session=2)
+    t["record_fact"](entity="Versi", statement="Versi is in Ithaca.", attribute="location", value="Ithaca", session=3)
+    t["set_alias"](entity="Versi", alias="the priestess", session=2)
+    t["add_journal_entry"](text="They reached Estoria.", entities=["Versi"], session=2)
+    t["add_items"](items=[{"name": "Golden fleece"}], reason="a labor")  # dated to the latest, session 3
+
+    def numbers():
+        return [(x["number"], x["title"]) for x in json.loads(t["list_sessions"]())]
+
+    # The voyage, forgotten, came between the call and Estoria: Estoria and Home move on one.
+    assert t["add_recap"](title="The voyage", summary="At sea.", before=2) == \
+        "Recap 2: The voyage. Sessions from 2 on are one number later."
+    assert numbers() == [(1, "The call"), (2, "The voyage"), (3, "Estoria"), (4, "Home")]
+    versi = world.resolve("Versi")["id"]
+    assert world.view(versi, as_of=3)["current"] == {"location": "Estoria"}
+    assert world.view(versi)["current"] == {"location": "Ithaca"}
+    assert [e["session"] for e in world.events()] == [3]
+    assert store.conn.execute("SELECT party_knows_from FROM aliases WHERE alias = 'the priestess'").fetchone()[0] == 3
+    assert store.conn.execute("SELECT session FROM inventory_log").fetchone()[0] == 4
+    assert "no session 9" in t["add_recap"](title="x", summary="x", before=9)
+
+    # The voyage came first of all; the others keep their order.
+    assert t["move_session"](2, before=1) == "Moved. Sessions renumbered: 1 is now 2, 2 is now 1."
+    assert numbers() == [(1, "The voyage"), (2, "The call"), (3, "Estoria"), (4, "Home")]
+    assert t["move_session"](4) == "Session 4 is there already."
+    # Home before Estoria would have Versi leave Estoria before arriving: refused, nothing changed.
+    refused = t["move_session"](4, before=3)
+    assert refused.startswith("Not moved: that would end facts before they began: fact") and "Versi is in Estoria" in refused
+    assert numbers() == [(1, "The voyage"), (2, "The call"), (3, "Estoria"), (4, "Home")]
+    assert "no session 9" in t["move_session"](9)
+
+    # Not while an ingest is waiting: what it proposes is dated to its session's number.
+    job = store.add_job(camp, "ingest", {"session": 5, "blob": "b", "name": "s5.txt", "played_on": None}, None)
+    assert f"job {job} (session 5)" in t["move_session"](1, before=3)
+    assert "Not added" in t["add_recap"](title="x", summary="x", before=1)
+    store.update_job(job, state="cancelled")
+    read = store.add_job(camp, "ingest", {"session": 1, "blob": "b", "name": "voyage.txt", "played_on": None}, None)
+    store.update_job(read, state="done", result={"session": 1, "review": "applied"})
+    t["move_session"](1, before=3)
+    assert numbers() == [(1, "The call"), (2, "The voyage"), (3, "Estoria"), (4, "Home")]
+    assert store.job(read)["input"]["session"] == store.job(read)["result"]["session"] == 2  # what it read moved
+    assert store.job(job)["input"]["session"] == 5  # a session it didn't read keeps its number
+
+
 def test_tools_for_characters_whose_sheets_are_kept_elsewhere(store):
     camp = store.create_campaign("Odyssey", "dm")
     t = tools(store, "odyssey")

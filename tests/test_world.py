@@ -618,6 +618,24 @@ def test_the_schema_is_made_whole_and_the_deployed_database_brought_up_to_it(tmp
     assert known == {"the windmill hag": None, "the baker": 3}
     assert [x["title"] for x in Store(path).sources(camp)] == ["Players Guide to Odyssey v1"]
 
+    # Version 23, when the journal was in the order it was written: that order becomes each entry's position.
+    path = tmp_path / "v23.db"
+    s = Store(path)
+    camp = s.create_campaign("Odyssey", "dm")
+    run = s.conn.execute("INSERT INTO runs (campaign_id, kind, created_at) VALUES (?, 'chat', 'x')", (camp.id,)).lastrowid
+    s.conn.executescript(f"""
+        DROP INDEX events_order;
+        ALTER TABLE events DROP COLUMN position;
+        INSERT INTO events (campaign_id, session, text, run_id, created_at) VALUES
+            ({camp.id}, 2, 'Later.', {run}, 'x'), ({camp.id}, 1, 'First.', {run}, 'x'), ({camp.id}, 2, 'Last.', {run}, 'x');
+        PRAGMA user_version = 23;
+    """)
+    s.close()
+    s = Store(path)
+    assert [(e["session"], e["position"], e["text"]) for e in World(s, camp).events()] == [
+        (1, 1, "First."), (2, 1, "Later."), (2, 2, "Last.")]
+    s.close()
+
     # A database from a version with no way forward is refused, not guessed at.
     old = tmp_path / "old.db"
     c = sqlite3.connect(old)
