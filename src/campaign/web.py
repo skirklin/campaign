@@ -931,9 +931,9 @@ def create_app(
 
     @app.delete("/api/campaigns/{slug}/jobs/{job_id}", status_code=204)
     def cancel_job(job_id: int, request: Request, c: Campaign = Depends(reader), s: Store = Depends(store)) -> None:
-        """Stop wanting it. A running one stops at its next step and undoes what it wrote."""
+        """Stop wanting it, or put a failed one away. A running one stops at its next step and undoes what it wrote."""
         job = job_to_change(request, s, c, job_id)
-        if job["state"] in ("wanted", "running"):
+        if job["state"] in ("wanted", "running", "failed"):
             s.update_job(job_id, state="cancelled")
 
     # -- live updates ----------------------------------------------------------------
