@@ -13,12 +13,10 @@ it. While it's marked:
 The mark lives in this process: the web server runs the chat, jobs and
 digests in one, and a restart just finds out again on the first call.
 
-The process shares one client, so it shares one sign-in. Deployed, the app
-signs in with workload identity federation (docs/deploy.md): the SDK trades
-the pod's Kubernetes token for a short-lived Anthropic one, and Anthropic
-takes each Kubernetes token only once. A client of its own per call would
-trade the same token again and be refused; the shared one trades it once
-and reuses the access token until it's due for renewal.
+The process shares one client, so it shares one sign-in. Deployed, that's
+`signin.OncePerToken`, which trades each of the pod's Kubernetes tokens
+once: a client of its own per call would trade the same token again and be
+refused.
 """
 
 from __future__ import annotations
@@ -28,6 +26,8 @@ import time
 from typing import Any
 
 import anthropic
+
+from . import signin
 
 MESSAGE = (
     "Claude is paused: this app's Claude API spending limit has been reached, so the assistant, "
@@ -94,7 +94,7 @@ def client(transport: Any = None, **options: Any) -> anthropic.Anthropic:
         return anthropic.Anthropic(http_client=_http(transport), **options)
     with _lock:
         if _shared is None:
-            _shared = anthropic.Anthropic(http_client=_http())
+            _shared = anthropic.Anthropic(http_client=_http(), credentials=signin.from_environment())
         shared = _shared
     return shared.with_options(**options) if options else shared
 
