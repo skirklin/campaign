@@ -196,9 +196,11 @@ export async function streamPost(url, body, onEvent) {
 // calls the returned function, which takes that entry off again. Entries are added and
 // removed one at a time, so an overlay opened as another closes can't lose its own.
 let settled = Promise.resolve();
+let unwinding = false;  // an overlay closed by hand is taking its entry off: not a back for the ones under it
 export function backCloses(onBack) {
   let pushed = false, done = false;
   const pop = () => {
+    if (unwinding) return;
     window.removeEventListener("popstate", pop);
     pushed = false;
     if (!done) { done = true; onBack(); }
@@ -215,8 +217,9 @@ export function backCloses(onBack) {
     window.removeEventListener("popstate", pop);
     if (!pushed) return;
     settled = new Promise((resolve) => {
-      const back = () => { window.removeEventListener("popstate", back); resolve(); };
+      const back = () => { window.removeEventListener("popstate", back); unwinding = false; resolve(); };
       window.addEventListener("popstate", back);
+      unwinding = true;
       history.back();
     });
   };

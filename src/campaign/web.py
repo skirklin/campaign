@@ -41,11 +41,12 @@ from .auth import install as install_auth
 from .mcp_server import remote_server
 from .oauth import Provider
 from .oauth import install as install_oauth
-from .charsheet import Bonus, CharacterFile, CharacterSheet, ItemMechanics, apply_hp, rest
+from .charsheet import Bonus, CharacterFile, CharacterSheet, FullSheet, ItemMechanics, SpellInfo, apply_hp, rest
 from .db import Campaign, Store
 from .inventory import Inventory, InventoryError
 from .jobs import JobLoop
 from .library import add_reference, reindex
+from .spells import Catalog, SpellError, casting
 from .world import World
 
 STATIC = Path(__file__).parent / "static"
@@ -129,6 +130,11 @@ class EncounterUpdate(BaseModel):
 class SheetUpdate(BaseModel):
     sheet: dict[str, Any]
     reason: str = "edited"
+
+
+class SpellDefinition(BaseModel):
+    spell: SpellInfo
+    replacing: str | None = None  # the spell this changes (by its name now); None: a new one
 
 
 class HpChange(BaseModel):
@@ -1143,6 +1149,10 @@ def create_app(
             "dndbeyond": mirrored(s, inv, ch, holder),
             "entity_id": s.link_character(ch["id"]), "copied_from": copied_from,
             "sheet": sheet.model_dump() if sheet else None, "derived": sheet.derived() if sheet else None,
+            # What each of their spells is, by the name on the sheet, and what each casting class can choose.
+            "spells": {k: v.model_dump() if v else None for k, v in Catalog(s, ch["campaign_id"]).resolve(sheet).items()}
+                      if sheet else {},
+            "spellcasting": casting(sheet) if sheet else [],
             "log": s.character_log(ch["id"], limit=30),
             "inventory": {"holder": holder, "items": inv.holdings(holder), "purse": inv.purse(holder),
                           "log": inv.log(holder, everyone=False, limit=30)},
@@ -1157,6 +1167,13 @@ def create_app(
         file, leftover = dndbeyond.to_file(dndbeyond.parse(s.blobs.get(ch["synced_blob"])))
         return {"differences": dndbeyond.differences(file, inv.holdings(holder), inv.purse(holder)),
                 "not_read": leftover, "data_url": dndbeyond.service_url(ch["sheet_url"] or "")}
+
+    def kept(s: Store, request: Request, campaign_id: int, sheet: FullSheet) -> CharacterSheet:
+        """The sheet as it's kept, its spells new to the campaign's catalog added to it."""
+        try:
+            return Catalog(s, campaign_id).take(sheet, user_id(request))
+        except SpellError as err:
+            raise HTTPException(422, str(err))
 
     def save(s: Store, request: Request, ch: dict[str, Any], sheet: CharacterSheet, reason: str) -> dict[str, Any]:
         try:
@@ -1223,7 +1240,7 @@ def create_app(
         owner_id = None if local else user_of(request)["id"]
         try:
             character_id = s.create_character(
-                file.sheet().model_dump() if in_app else None, campaign_id, owner_id, reason=reason,
+                kept(s, request, campaign_id, file).model_dump() if in_app else None, campaign_id, owner_id, reason=reason,
                 copied_from=copied_from, name=file.name, sheet_url=sheet_url,
             )
         except sqlite3.IntegrityError:
@@ -1236,7 +1253,10 @@ def create_app(
         """A character as a file, carrying what they have."""
         inv = inventory_of(s, request, ch["campaign_id"])
         holder = inv.character_holder(ch["id"])
-        return CharacterFile.model_validate((ch["sheet"] or {"name": ch["name"]}) | {
+        sheet = CharacterSheet.model_validate(ch["sheet"] or {"name": ch["name"]})
+        spells = Catalog(s, ch["campaign_id"]).file_spells(sheet)  # in full: the file goes where this catalog isn't
+        return CharacterFile.model_validate(sheet.model_dump() | {
+            "spells": [sp.model_dump() for sp in spells],
             "inventory": [i.model_dump() for i in inv.carried(holder)], "currency": inv.purse(holder)})
 
     @app.post("/api/characters", status_code=201)
@@ -1293,7 +1313,8 @@ def create_app(
             raise HTTPException(422, str(err))
         first = ch["sheet_source"] != "dndbeyond"
         try:
-            s.mirror_character(character_id, file.sheet().model_dump(), url or "", json.dumps(data).encode(),
+            s.mirror_character(character_id, kept(s, request, ch["campaign_id"], file).model_dump(), url or "",
+                               json.dumps(data).encode(),
                                "read from D&D Beyond" if first else "refreshed from D&D Beyond")
         except sqlite3.IntegrityError:
             raise HTTPException(409, f"this campaign already has another character called {file.name}")
@@ -1402,10 +1423,10 @@ def create_app(
     def put_character(character_id: int, body: SheetUpdate, request: Request, s: Store = Depends(store)) -> dict:
         ch = character_or_404(s, request, character_id, write=True)
         try:
-            sheet = CharacterSheet.model_validate(body.sheet)
+            sheet = FullSheet.model_validate(body.sheet)
         except ValidationError as err:
             raise HTTPException(422, err.errors(include_url=False, include_context=False))
-        return save(s, request, ch, sheet, body.reason)
+        return save(s, request, ch, kept(s, request, ch["campaign_id"], sheet), body.reason)
 
     @app.delete("/api/characters/{character_id}", status_code=204)
     def delete_character(character_id: int, request: Request, s: Store = Depends(store)) -> None:
@@ -1487,6 +1508,54 @@ def create_app(
             return inv.holding(holding_id)
         except InventoryError as err:
             raise HTTPException(404, str(err))
+
+    # -- the spell catalog: the SRD's spells and the campaign's own --------------------------
+
+    def may_change_spell(c: Campaign, request: Request, catalog: Catalog, name: str) -> bool:
+        """Editors may change any spell; anyone, one of the campaign's own they added."""
+        if at_least(c.access, "editor"):
+            return True
+        entry = catalog.entry(name)
+        return entry is not None and entry["origin"] == "campaign" and entry["added_by"] is not None \
+            and entry["added_by"] == user_id(request)
+
+    @app.get("/api/campaigns/{slug}/spells")
+    def spell_catalog(c: Campaign = Depends(reader), s: Store = Depends(store)) -> dict[str, Any]:
+        """Every spell in the campaign, in brief (what each does: one spell), and whether you may change them all."""
+        return {"spells": Catalog(s, c.id).all(), "editor": at_least(c.access, "editor")}
+
+    @app.get("/api/campaigns/{slug}/spells/{name:path}")
+    def spell(name: str, request: Request, c: Campaign = Depends(reader), s: Store = Depends(store)) -> dict[str, Any]:
+        catalog = Catalog(s, c.id)
+        if (entry := catalog.entry(name)) is None:
+            raise HTTPException(404, f"no spell {name!r} in this campaign")
+        return entry | {"can_edit": may_change_spell(c, request, catalog, name), "casters": catalog.casters(name)}
+
+    @app.put("/api/campaigns/{slug}/spells")
+    def define_spell(body: SpellDefinition, request: Request, c: Campaign = Depends(reader),
+                     s: Store = Depends(store)) -> dict[str, Any]:
+        """Add a spell to the campaign (anyone in it), or change one (`replacing`: its editors, or who added it)."""
+        catalog = Catalog(s, c.id)
+        if body.replacing is None and catalog.get(body.spell.name) is not None:
+            raise HTTPException(409, f"the campaign already has {catalog.get(body.spell.name).name}")
+        if body.replacing is not None and not may_change_spell(c, request, catalog, body.replacing):
+            raise HTTPException(403, "changing a spell needs editor access to the campaign, or to have added it")
+        try:
+            info = catalog.define(body.spell, user_id(request), replacing=body.replacing)
+        except SpellError as err:
+            raise HTTPException(422, str(err))
+        return spell(info.name, request, c, s)
+
+    @app.delete("/api/campaigns/{slug}/spells/{name:path}")
+    def forget_spell(name: str, request: Request, c: Campaign = Depends(reader), s: Store = Depends(store)) -> dict:
+        """Take one of the campaign's own spells out (its wording of an SRD spell: the SRD's stands again)."""
+        catalog = Catalog(s, c.id)
+        if not may_change_spell(c, request, catalog, name):
+            raise HTTPException(403, "this needs editor access to the campaign, or to have added the spell")
+        try:
+            return {"done": catalog.forget(name)}
+        except SpellError as err:
+            raise HTTPException(422, str(err))
 
     @app.get("/api/campaigns/{slug}/inventory")
     def get_inventory(request: Request, inv: Inventory = Depends(inventory_dep), s: Store = Depends(store)) -> dict:

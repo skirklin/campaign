@@ -159,6 +159,7 @@ def run_scan(run: Run) -> dict[str, Any]:
     from .agent import describe_tool_call
     from .charsheet import CharacterFile
     from .inventory import Inventory
+    from .spells import Catalog
     from .tools import ToolContext
 
     s, name = run.store, run.input["name"]
@@ -189,8 +190,8 @@ def run_scan(run: Run) -> dict[str, Any]:
     run.check()  # last chance to stop before anything is written
     reason = f"read from {name} (job {run.job['id']})"
     try:
-        character_id = s.create_character(sheet.sheet().model_dump(), run.campaign.id, run.job["requested_by"],
-                                          reason=reason)
+        kept = Catalog(s, run.campaign.id).take(sheet, run.job["requested_by"])
+        character_id = s.create_character(kept.model_dump(), run.campaign.id, run.job["requested_by"], reason=reason)
         inv = Inventory(s, run.campaign, run.job["requested_by"])
         inv.bring_in(inv.character_holder(character_id), sheet.inventory, sheet.currency, reason=f"{sheet.name}'s, {reason}")
     except sqlite3.IntegrityError:

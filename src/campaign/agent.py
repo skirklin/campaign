@@ -94,6 +94,11 @@ sources:
   end its fact and add it. What an item does (bonuses, attunement, worth)
   is its definition in the world, shared by every copy: define_item.
   Changes of hands go through the inventory, not holder facts.
+- Spells: the campaign's catalog (spells) has the SRD's spells and its own
+  (other books, homebrew); a sheet names its spells from it. A spell the
+  catalog lacks is added with define_spell, as the book words it, before
+  it goes on a sheet. For a level up, get_character says what each casting
+  class can choose (highest level, how many), and spells lists a class's.
 - Recaps: past play with no transcript (the campaign before the app, sessions
   nobody recorded) is written up with add_recap as a session of its own,
   on the same timeline, and what happened in it is dated to that session:
@@ -681,6 +686,9 @@ _DESCRIBE: dict[str, Callable[[dict[str, Any]], str]] = {
     "link_item": lambda a: f"Said item {a.get('item_id')} is {a['world_item']}" if a.get("world_item")
                  else f"Made item {a.get('item_id')} a plain item",
     "define_item": lambda a: f"Said what {a.get('name', 'an item')} does",
+    "spells": lambda a: f"Looked up {('“' + a['name'] + '”') if a.get('name') else 'spells'}"
+              + (f" on the {a['list_of']} list" if a.get("list_of") else ""),
+    "define_spell": lambda a: f"Said what {(a.get('spell') or {}).get('name', 'a spell')} is",
 }
 
 

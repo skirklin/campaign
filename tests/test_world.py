@@ -550,73 +550,41 @@ def test_a_mistaken_write_from_chat_can_be_taken_back():
 
 
 def test_the_schema_is_made_whole_and_the_deployed_database_brought_up_to_it(tmp_path):
+    import json
     import sqlite3
 
     from campaign.db import SCHEMA_VERSION, Store
+    from campaign.spells import Catalog
 
     db = tmp_path / "campaign.db"
     s = Store(db)
     assert s.schema_version == SCHEMA_VERSION
     camp = s.create_campaign("Odyssey", "dm")
-    src = s.add_source(camp, "Odyssey", "module", [{"heading": "", "text": "x", "page": 1}])
-    s.put_digest("k-root", "branch", {"summary": "The book.", "entities": [], "tables": []}, "m", 10, 5)
-    s.put_digest("k-leaf", "leaf", {"summary": "A part.", "entities": [], "tables": []}, "m", 10, 5)
-    root, leaf = s.save_digest_plan(src, [
-        {"parent": None, "depth": 0, "title": "Odyssey", "page_start": 1, "page_end": 2, "kind": "branch",
-         "chars": 0, "key": "k-root"},
-        {"parent": 0, "depth": 1, "title": "Part", "page_start": 1, "page_end": 1, "kind": "leaf",
-         "chars": 9, "key": "k-leaf"},
-    ])
     conv = s.create_conversation(camp, None, "Prep")
-    # The deployment as it stands: version 21, when a session had one source.
-    s.conn.executescript("""
-        ALTER TABLE runs DROP COLUMN recap_before;
-        ALTER TABLE aliases DROP COLUMN party_knows_from;
-        ALTER TABLE sessions ADD COLUMN source_id INTEGER REFERENCES sources(id) ON DELETE SET NULL;
-    """)
-    t1 = s.add_source(camp, "Session 1 transcript", "transcript", [{"heading": "", "text": "Night one.", "page": 1}])
-    t2 = s.add_source(camp, "Session 2 transcript", "transcript", [{"heading": "", "text": "Quiet.", "page": 1}])
-    waiting = s.add_source(camp, "Session 3 transcript", "transcript", [{"heading": "", "text": "Three.", "page": 1}])
-    s.conn.executescript(f"""
-        INSERT INTO sessions (campaign_id, number, title, summary, source_id)
-        VALUES ({camp.id}, 1, 'Night', 'They met Ismark.', {t1}), ({camp.id}, 2, 'Quiet', '', {t2});
-        INSERT INTO runs (campaign_id, kind, session, created_at) VALUES ({camp.id}, 'ingest', 1, '2026-11-01');
-        PRAGMA user_version = 21;
-    """)
-    pending = s.add_job(camp, "ingest", {"session": 3, "blob": "b", "name": "s3.txt", "played_on": None}, None)
-    s.update_job(pending, state="done", result={"session": 3, "review": "pending", "proposals": [], "source_id": waiting})
+    # The deployment as it stands: version 23, when a sheet said what each of its spells was.
+    said = {"school": "Enchantment", "casting_time": "1 reaction", "range": "60 feet", "components": "V",
+            "duration": "Instantaneous", "concentration": False, "ritual": False, "description": "Silvery sparkles."}
+    sheet = {"name": "Elysia", "spells": [
+        {"name": "Fireball", "level": 3, "prepared": True, "source": "", "spends": "", "school": "Evocation",
+         "description": "D&D Beyond's words.", "notes": "big boom"},
+        {"name": "Silvery Barbs", "level": 1, "prepared": False, "source": "", "spends": "", "notes": ""} | said]}
+    hero = s.create_character(sheet, camp.id)
+    s.conn.executescript("DROP TABLE spells; PRAGMA user_version = 23;")
     s.close()
     s = Store(db)
     assert s.schema_version == SCHEMA_VERSION
-    assert s.digest_status(src)["done"] == 2 and s.conversation(conv)["title"] == "Prep"  # what was there stays
-    sessions = s.sessions(camp)
-    assert [(x["number"], x["title"], [(u["session"], u["source_id"]) for u in x["uploads"]]) for x in sessions] == [
-        (1, "Night", [(1, t1)]), (2, "Quiet", [(2, t2)])]  # session 2's transcript recorded nothing, and is still listed
-    review = s.job(pending)["result"]
-    assert "source_id" not in review and review["name"] == "s3.txt" and review["blob"]
-    assert waiting not in [x["id"] for x in s.sources(camp)]  # it becomes an upload when applied
+    assert s.conversation(conv)["title"] == "Prep"  # what was there stays
+    assert s.character(hero)["sheet"]["spells"] == [  # only what's theirs stays on the sheet
+        {"name": "Fireball", "prepared": True, "source": "", "spends": "", "notes": "big boom"},
+        {"name": "Silvery Barbs", "prepared": False, "source": "", "spends": "", "notes": ""}]
+    catalog = Catalog(s, camp.id)
+    assert catalog.origin("Fireball") == "srd" and "D&D Beyond" not in catalog.get("Fireball").description
+    barbs = catalog.get("Silvery Barbs")  # the SRD hasn't it: what the sheet said is the campaign's
+    assert catalog.origin("Silvery Barbs") == "campaign" and barbs.level == 1 and barbs.description == "Silvery sparkles."
+    assert json.loads(s.conn.execute("SELECT definition FROM spells").fetchone()[0])["range"] == "60 feet"
     assert list((tmp_path / "backups").glob(f"campaign-*-pre-v{SCHEMA_VERSION}.db"))
     s.close()
     assert Store(db).schema_version == SCHEMA_VERSION  # reopening changes nothing
-
-    # Version 22, when a player saw every alias but a DM-only book's: from then, each is known or not.
-    store, camp, w, src = setup(role="dm", dm_only=True)
-    path = tmp_path / "v22.db"
-    store.conn.execute(f"VACUUM INTO '{path}'")
-    s = Store(path)
-    hag = s.conn.execute("SELECT entity_id FROM aliases WHERE alias = 'the windmill hag'").fetchone()[0]
-    run = s.conn.execute("INSERT INTO runs (campaign_id, kind, session, created_at) VALUES (?, 'chat', 3, 'x')",
-                         (camp.id,)).lastrowid
-    s.conn.executescript(f"""
-        UPDATE sources SET title = 'Players_Guide_to_Odyssey_v1', filename = 'Players_Guide_to_Odyssey_v1.pdf';
-        INSERT INTO aliases (entity_id, alias, run_id) VALUES ({hag}, 'the baker', {run});
-        ALTER TABLE aliases DROP COLUMN party_knows_from;
-        PRAGMA user_version = 22;
-    """)
-    s.close()
-    known = dict(Store(path).conn.execute("SELECT alias, party_knows_from FROM aliases WHERE entity_id = ?", (hag,)).fetchall())
-    assert known == {"the windmill hag": None, "the baker": 3}
-    assert [x["title"] for x in Store(path).sources(camp)] == ["Players Guide to Odyssey v1"]
 
     # A database from a version with no way forward is refused, not guessed at.
     old = tmp_path / "old.db"

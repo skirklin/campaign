@@ -27,8 +27,8 @@ import urllib.request
 from typing import Any
 
 from .charsheet import (
-    ABILITIES, SKILLS, ArmorClass, Attack, Bonus, CharacterFile, ClassLevel, Damage, HitPoints, Item, Resource,
-    Spell,
+    ABILITIES, SKILLS, ArmorClass, Attack, Bonus, CharacterFile, ClassLevel, Damage, FileSpell, HitPoints, Item,
+    Resource,
 )
 
 SERVICE = "https://character-service.dndbeyond.com/character/v5/character/{id}"
@@ -342,8 +342,8 @@ def _plural(n: int, unit: str) -> str:
     return f"{n} {unit}" if n == 1 else f"{n} {unit}s"
 
 
-def _spell(sp: dict[str, Any], prepared: bool, source: str = "", spends: str = "") -> Spell | None:
-    """One of D&D Beyond's spells as the sheet's, with what it does."""
+def _spell(sp: dict[str, Any], prepared: bool, source: str = "", spends: str = "") -> FileSpell | None:
+    """One of D&D Beyond's spells as the sheet's, with what it is (for a spell the campaign's catalog lacks)."""
     d = sp.get("definition") or {}
     if not d.get("name"):
         return None
@@ -366,7 +366,7 @@ def _spell(sp: dict[str, Any], prepared: bool, source: str = "", spends: str = "
     parts = [COMPONENTS[c] for c in _list(d.get("components")) if c in COMPONENTS]
     if "M" in parts and (material := str(d.get("componentsDescription") or "").strip()):
         parts[parts.index("M")] = f"M ({material})"
-    return Spell(name=d["name"].strip(), level=min(9, max(0, _num(d.get("level")))), prepared=prepared,
+    return FileSpell(name=d["name"].strip(), level=min(9, max(0, _num(d.get("level")))), prepared=prepared,
                  source=source, spends=spends, school=str(d.get("school") or ""), casting_time=casting,
                  range=where, components=", ".join(parts), duration=lasts,
                  concentration=bool(d.get("concentration")), ritual=bool(d.get("ritual")),
@@ -420,18 +420,20 @@ def _sources(data: dict[str, Any]) -> dict[Any, str]:
 
 
 def _spells(data: dict[str, Any], classes: list[dict[str, Any]], resources: list[Resource],
-            scores: dict[str, int], level: int) -> list[Spell]:
+            scores: dict[str, int], level: int) -> list[FileSpell]:
     """Their spells: from their classes' spellcasting, then those granted by their species, features, feats and
     items. A granted spell with limited uses spends a resource of its own, added to `resources`."""
-    spells: list[Spell] = []
+    spells: list[FileSpell] = []
     knows = {c.get("id"): _knows_spells(c) for c in classes}
+    class_names = {c.get("id"): (c.get("definition") or {}).get("name") for c in classes}
     for group in _list(data.get("classSpells")):
         always = knows.get(group.get("characterClassId"), False)
+        on_list = [n] if (n := class_names.get(group.get("characterClassId"))) else []
         for sp in _list(group.get("spells")):
             d = sp.get("definition") or {}
             ready = always or not d.get("level") or bool(sp.get("prepared") or sp.get("alwaysPrepared"))
             if (spell := _spell(sp, ready)):
-                spells.append(spell)
+                spells.append(spell.model_copy(update={"classes": on_list}))
     names = _sources(data)
     race = data.get("race") or {}
     fallback = {"race": str(race.get("baseName") or race.get("fullName") or "Species"),

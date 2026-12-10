@@ -10,6 +10,7 @@
 
 import { api, h, toast, sign, bottomSheet, keypad, backCloses } from "./util.js";
 import { targetLabel } from "./inventory.js";
+import { renderMarkdown } from "./markdown.js";
 import { d, fmtMod, parseExpr, formatExpr, rollExpr } from "./dice.js";
 import { SheetView, ABILITIES, ABILITY_NAMES, SKILLS, CONDITIONS } from "./sheet.js";
 
@@ -402,7 +403,8 @@ export class PlayView extends SheetView {
     const slots = this.slotResources();
     const slotFor = new Map(slots.map((r) => [slotLevel(r), r]).filter(([l]) => l));
     const loose = slots.filter((r) => !slotLevel(r));
-    const levels = [...new Set([...s.spells.map((sp) => sp.level), ...slotFor.keys()])].sort((a, b) => a - b);
+    const spells = s.spells.map((sp) => this.spellOf(sp));  // with what the catalog says each is
+    const levels = [...new Set([...spells.map((sp) => sp.level), ...slotFor.keys()])].sort((a, b) => a - b);
     this.preparedOnly ??= s.spells.some((sp) => !sp.prepared);
     const shown = (sp) => !this.preparedOnly || sp.prepared || sp.level === 0;
     return [
@@ -415,11 +417,11 @@ export class PlayView extends SheetView {
       loose.length > 0 && block("Slots", loose.map((r) => this.resource(r))),
       levels.map((lvl) => {
         const slot = slotFor.get(lvl);
-        const spells = s.spells.filter((sp) => sp.level === lvl && shown(sp)).sort((a, b) => a.name.localeCompare(b.name));
+        const here = spells.filter((sp) => sp.level === lvl && shown(sp)).sort((a, b) => a.name.localeCompare(b.name));
         return block(lvl === 0 ? "Cantrips" : `Level ${lvl}`, [
           slot && this.pips(slot),
-          spells.length === 0 && h("p.empty", "None prepared."),
-          spells.map((sp) => this.spell(sp)),
+          here.length === 0 && h("p.empty", "None prepared."),
+          here.map((sp) => this.spell(sp)),
         ], slot && h("span.muted.small", `${slot.max - slot.used}/${slot.max} slots`));
       }),
     ];
@@ -442,9 +444,9 @@ export class PlayView extends SheetView {
       kind && h("p.muted.small", kind),
       facts.length > 0 && h("dl.spell-facts", facts.map(([k, v]) => [h("dt", k), h("dd", v)])),
       uses && h("div.spell-uses", h("span.muted.small", `${uses.name}${uses.recharge ? ` · ${uses.recharge}` : ""}`), this.pips(uses)),
-      sp.description && h("p.spell-text", sp.description),
+      sp.description && h("div.spell-text", renderMarkdown(sp.description)),
       sp.notes && h("p.spell-notes", sp.notes),
-      !sp.description && !sp.notes && h("p.muted", "Nothing written about it yet. Add it in Edit."));
+      !sp.description && !sp.notes && h("p.muted", "Nothing written about what it does yet."));
   }
 
   gear() {

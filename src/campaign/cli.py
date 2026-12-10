@@ -10,10 +10,11 @@ from typing import Annotated, Optional
 
 import typer
 
-from .charsheet import CharacterFile, CharacterSheet, apply_hp, merge_patch, render, rest
+from .charsheet import CharacterFile, CharacterSheet, FullSheet, apply_hp, merge_patch, render, rest
 from .config import db_path
 from .db import Campaign, Store
 from .inventory import Inventory
+from .spells import Catalog, SpellError
 
 app = typer.Typer(no_args_is_help=True, help="D&D campaign assistant.")
 char_app = typer.Typer(no_args_is_help=True, help="Character sheets.")
@@ -374,8 +375,9 @@ def _load(s: Store, name: str) -> tuple[int, CharacterSheet]:
 
 
 def _render(s: Store, character_id: int, sheet: CharacterSheet) -> str:
-    inv, holder = _inventory(s, s.character(character_id))
-    return render(sheet, inv.carried(holder), inv.purse(holder))
+    ch = s.character(character_id)
+    inv, holder = _inventory(s, ch)
+    return render(sheet, inv.carried(holder), inv.purse(holder), Catalog(s, ch["campaign_id"]).resolve(sheet))
 
 
 @char_app.command("list")
@@ -399,9 +401,12 @@ def char_show(name: str, as_json: Annotated[bool, typer.Option("--json")] = Fals
                                    or "nothing"))
         return
     character_id, sheet = _load(s, name)
-    inv, holder = _inventory(s, s.character(character_id))
+    ch = s.character(character_id)
+    inv, holder = _inventory(s, ch)
     if as_json:
+        spells = Catalog(s, ch["campaign_id"]).file_spells(sheet)
         show(CharacterFile.model_validate(sheet.model_dump() | {
+            "spells": [sp.model_dump() for sp in spells],
             "inventory": [i.model_dump() for i in inv.carried(holder)], "currency": inv.purse(holder)}).model_dump())
     else:
         typer.echo(_render(s, character_id, sheet))
@@ -414,8 +419,12 @@ def char_import(path: Path, campaign: CampaignOpt = None) -> None:
     file = CharacterFile.model_validate_json(path.read_text(encoding="utf-8"))
     c = pick(s, campaign)  # a character belongs to a campaign
     reason = f"imported from {path.name}"
+    try:
+        kept = Catalog(s, c.id).take(file)
+    except SpellError as err:
+        raise typer.BadParameter(str(err))
     if existing := s.find_character(file.name, c):
-        s.update_character(existing["id"], file.sheet().model_dump(), reason=reason)
+        s.update_character(existing["id"], kept.model_dump(), reason=reason)
         character_id = existing["id"]
         inv, holder = _inventory(s, existing)
         for h in inv.holdings(holder):  # replaced by what the file carries
@@ -423,7 +432,7 @@ def char_import(path: Path, campaign: CampaignOpt = None) -> None:
         if coins := {k: -v for k, v in inv.purse(holder).items() if v}:
             inv.coin(holder, coins, reason)
     else:
-        character_id = s.create_character(file.sheet().model_dump(), campaign_id=c.id, reason=reason)
+        character_id = s.create_character(kept.model_dump(), campaign_id=c.id, reason=reason)
     inv, holder = _inventory(s, s.character(character_id))
     inv.bring_in(holder, file.inventory, file.currency, reason=f"{file.name}'s, {reason}")
     typer.echo(f"Saved {file.name} in {c.name}.")
@@ -438,7 +447,11 @@ def char_set(
     """Apply a JSON merge patch to a sheet."""
     s = store()
     character_id, current = _load(s, name)
-    updated = CharacterSheet.model_validate(merge_patch(current.model_dump(), json.loads(patch)))
+    try:
+        written = FullSheet.model_validate(merge_patch(current.model_dump(), json.loads(patch)))
+        updated = Catalog(s, s.character(character_id)["campaign_id"]).take(written)
+    except SpellError as err:
+        raise typer.BadParameter(str(err))
     s.update_character(character_id, updated.model_dump(), reason=reason)
     _, updated = _load(s, updated.name)
     typer.echo(_render(s, character_id, updated))
