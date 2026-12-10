@@ -677,6 +677,7 @@ _DESCRIBE: dict[str, Callable[[dict[str, Any]], str]] = {
     "merge_entities": lambda a: (f"Merged {a.get('merge', '?')} into {a.get('keep', '?')}" if a.get("confirm")
                       else f"Checked what merging {a.get('merge', '?')} into {a.get('keep', '?')} would move"),
     "move_fact": lambda a: f"Moved fact {a.get('fact_id', '?')} to {a.get('to', '?')}",
+    "check_consistency": lambda a: "Checked the record for contradictions",
     "hidden_facts": lambda a: f"Listed what the party doesn't know about {a.get('entity', '?')}",
     "delete_session": lambda a: (f"Deleted session {a.get('number', '?')}" if a.get("confirm")
                       else f"Checked what deleting session {a.get('number', '?')} would remove"),

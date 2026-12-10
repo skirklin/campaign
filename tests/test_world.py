@@ -655,18 +655,105 @@ def test_hidden_facts_give_a_player_only_ids_for_the_book():
     from campaign.tools import ToolContext, build_tools
 
     store, camp, w, _ = setup(role="player", dm_only=True)
-    ireena = w.resolve("Ireena Kolyana")["id"]
+    assert w.resolve("Ireena Kolyana") is None  # the party hasn't heard of her yet
+    ireena = store.conn.execute("SELECT id FROM entities WHERE name = 'Ireena Kolyana'").fetchone()[0]
     w.record(ireena, "Ireena trusts the party", play(store, w, 1), 1)
-    w.record(ireena, "We suspect Ireena is someone else", w.start_run("chat", session=1), 1, party_knows=False)
+    w.record(ireena, "The DM's note: Ireena is someone else", w.start_run("chat", session=1), 1, party_knows=False)
     player = {t.__name__: t for t in build_tools(ToolContext(store, camp))}
     hidden = json.loads(player["hidden_facts"]("Ireena Kolyana"))["hidden"]
     book = [h for h in hidden if h["source"] == "the reference material"]
     assert len(book) == 3 and all(set(h) == {"fact_id", "source"} for h in book)
-    assert [h["statement"] for h in hidden if "statement" in h] == ["We suspect Ireena is someone else"]
+    # What play recorded without the party knowing it may be the DM's: a player gets its id only.
+    assert [set(h) for h in hidden if h["source"] == "play"] == [{"fact_id", "source"}]
     assert "Strahd" not in player["hidden_facts"]("Ireena Kolyana")
+    assert "someone else" not in player["hidden_facts"]("Ireena Kolyana")
     assert player["party_learned"](book[0]["fact_id"], 1).startswith("The party knows")
     assert len(json.loads(player["hidden_facts"]("Ireena Kolyana"))["hidden"]) == 3
 
     dm_store, dm_camp, _, _ = setup(role="dm", dm_only=True)
     dm = {t.__name__: t for t in build_tools(ToolContext(dm_store, dm_camp))}
     assert "Strahd has bitten her twice" in dm["hidden_facts"]("Ireena")
+
+
+def test_a_name_several_things_have_asks_which_and_ids_pick_one():
+    import json
+
+    from campaign.tools import ToolContext, build_tools
+
+    store = Store(":memory:")
+    camp = store.create_campaign("Odyssey", "dm")
+    src = store.add_source(camp, "Odyssey", "module", [{"heading": "", "text": "x", "page": 1}], dm_only=False)
+    w = World(store, camp)
+    w.apply_book(src, [
+        _entry("Lutheria", "faction", aliases=["Sydon", "the Lord of Storms"]) | {"summary": "A storm cult"},
+        _entry("Lutheria", "lore", aliases=["Sydon"]) | {"summary": "The titan's homeland"},
+        _entry("Lutheria", "npc") | {"summary": "A sea captain"},
+    ], key="v1")
+    t = {f.__name__: f for f in build_tools(ToolContext(store, camp))}
+    faction, lore, npc = (store.conn.execute("SELECT id FROM entities WHERE kind = ?", (k,)).fetchone()[0]
+                          for k in ("faction", "lore", "npc"))
+
+    asked = t["delete_entity"]("Lutheria")
+    assert asked.startswith("'Lutheria' could be any of these; say which with its id")
+    candidates = json.loads(asked.split("\n", 1)[1])
+    assert {(c["id"], c["kind"], c["name"]) for c in candidates} == {
+        (faction, "faction", "Lutheria"), (lore, "lore", "Lutheria"), (npc, "npc", "Lutheria")}
+    assert next(c for c in candidates if c["kind"] == "npc")["about"] == "A sea captain"
+    assert {v["id"] for v in json.loads(t["lookup"]("Lutheria"))} == {faction, lore, npc}  # a lookup shows them all
+    assert json.loads(t["lookup"](f"#{lore}"))[0]["kind"] == "lore"
+    assert json.loads(t["find_entities"](query="Lutheria"))["entities"][0]["id"] in (faction, lore, npc)
+
+    # Only the faction goes by "the Lord of Storms", so that's the one meant.
+    assert t["remove_alias"]("Lutheria", "the Lord of Storms") == "Lutheria no longer goes by 'the Lord of Storms'."
+    assert "could be any of these" in t["remove_alias"]("Lutheria", "Sydon")  # both have it
+    assert "could be any of these" in t["remove_alias"]("Sydon", "Sydon")
+    assert t["remove_alias"](f"#{faction}", "Sydon") == "Lutheria no longer goes by 'Sydon'."
+    assert "Sydon" in w.entity(lore)["aliases"] and "Sydon" not in w.entity(faction)["aliases"]
+    # "Sydon" is now only the lore's: no question.
+    assert t["set_alias"]("Sydon", "the drowned land").startswith("Lutheria goes by")
+    assert "the drowned land" in w.entity(lore)["aliases"]
+    # One thing whose own name it is wins over another's alias; a kind narrows it.
+    assert t["record_fact"]("Lutheria", "The council meets at dawn", kind="faction").startswith("Recorded fact")
+    assert "The council meets at dawn" in [f["statement"] for f in w.facts(faction)]
+    assert "could be any of these" in t["merge_entities"]("Lutheria", f"#{npc}")
+    assert t["merge_entities"](f"#{faction}", f"#{npc}").startswith("Nothing merged yet. Merging Lutheria into Lutheria")
+    assert "could be any of these" in t["add_journal_entry"]("Storms came.", ["Lutheria"])
+    assert t["add_journal_entry"]("Storms came.", [f"#{lore}"]).startswith("Logged event")
+    assert t["delete_entity"]("#99999") == "No entity called '#99999'. Try find_entities."
+
+
+def test_check_consistency_finds_what_contradicts_itself():
+    import json
+
+    from campaign.tools import ToolContext, build_tools
+
+    store, camp, w, _ = setup()
+    t = {f.__name__: f for f in build_tools(ToolContext(store, camp))}
+    assert t["check_consistency"]() == "Nothing contradicts itself."
+    run = play(store, w, 1)
+    play(store, w, 2)
+    ireena, hag = w.resolve("Ireena")["id"], w.resolve("Morgantha")["id"]
+    w.record(ireena, "Ireena is in Vallaki", run, 1, attribute="location", value="Vallaki")
+    store.conn.execute("INSERT INTO facts (campaign_id, entity_id, attribute, value, statement, valid_from, run_id,"
+                       " created_at) VALUES (?, ?, 'location', 'Krezk', 'Ireena is in Krezk', 2, ?, '')",
+                       (camp.id, ireena, run))
+    store.conn.execute("INSERT INTO facts (campaign_id, entity_id, statement, valid_from, valid_to, run_id, created_at)"
+                       " VALUES (?, ?, 'Backwards', 2, 1, ?, ''), (?, ?, 'From the future', 7, NULL, ?, '')",
+                       (camp.id, hag, run, camp.id, hag, run))
+    store.conn.commit()
+    w.record(hag, "Morgantha is dead", run, 2, attribute="status", value="dead")
+    quest = w.ensure_entity("Stop the dream pastries", "quest")["id"]
+    w.record(quest, "Stop Morgantha selling dream pastries", run, 1, attribute="status", value="active")
+    t["add_items"]([{"name": "Holy Symbol of Ravenkind"}], "found it")  # the party's
+    symbol = w.ensure_entity("Holy Symbol of Ravenkind", "item")["id"]
+    t["link_item"](store.conn.execute("SELECT id FROM holdings").fetchone()[0], "Holy Symbol of Ravenkind")
+    w.record(symbol, "Ireena carries the symbol", run, 2, attribute="holder", value="Ireena")
+
+    found = json.loads(t["check_consistency"]())
+    assert found["problems"] == {"several_current": 1, "bad_dates": 2, "inventory_holder": 1, "quests_with_the_dead": 1}
+    several = found["several_current"][0]
+    assert (several["entity_id"], several["attribute"]) == (ireena, "location")
+    assert [f["value"] for f in several["facts"]] == ["Vallaki", "Krezk"]
+    assert {b["problem"] for b in found["bad_dates"]} == {"ends before it begins", "dated to session 7, which doesn't exist"}
+    assert found["inventory_holder"][0]["inventory_holders"] == ["the party"]
+    assert found["quests_with_the_dead"][0]["entity_id"] == hag
