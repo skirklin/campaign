@@ -46,6 +46,7 @@ from .db import Campaign, Store
 from .inventory import Inventory, InventoryError
 from .jobs import JobLoop
 from .library import add_reference, reindex
+from .version import commit, version_info
 from .world import World
 
 STATIC = Path(__file__).parent / "static"
@@ -376,6 +377,7 @@ def create_app(
             "data_dir": str(Path(s.path).parent),
             "database": s.path,
             "schema_version": s.schema_version,
+            "commit": commit(),
             "originals": s.blobs.stats(),
             "digest_model": digest.MODEL,
         }
@@ -1598,7 +1600,8 @@ def create_app(
 
     @app.get("/healthz", include_in_schema=False)
     def healthz(s: Store = Depends(store)) -> dict[str, Any]:
-        return {"ok": True, "schema_version": s.schema_version}
+        """Up, and which code: the deploy checks the commit to know the new version is serving."""
+        return {"ok": True, **version_info(s.schema_version)}
 
     app.mount("/static", Revalidated(directory=STATIC), name="static")
 

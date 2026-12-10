@@ -99,7 +99,10 @@ def test_claude_app_connects_and_acts_as_the_user(site, api):
     tokens = connect(site, api, dm, client_id)
     token = tokens["access_token"]
     names = {t["name"] for t in rpc(api, token, "tools/list").json()["result"]["tools"]}
-    assert {"list_campaigns", "campaign_overview", "lookup", "create_character", "record_fact"} <= names
+    assert {"list_campaigns", "campaign_overview", "server_version", "lookup", "create_character", "record_fact"} <= names
+    running = json.loads(call(api, token, "server_version")[0])
+    assert api.get("/healthz").json() == {"ok": True, **running}
+    assert running.keys() == {"commit", "schema_version", "started_at"}
 
     text, _ = call(api, token, "list_campaigns")
     assert json.loads(text) == [{"slug": "strahd", "name": "Strahd", "role": "dm", "access": "owner"}]

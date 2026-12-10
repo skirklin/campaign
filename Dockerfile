@@ -23,6 +23,10 @@ COPY --from=build /app/.venv /app/.venv
 ENV PATH=/app/.venv/bin:$PATH \
     CAMPAIGN_HOME=/data \
     PYTHONUNBUFFERED=1
+# The commit the image is built from, served by /healthz and the MCP server_version tool.
+# Last, so a new commit only changes this layer.
+ARG COMMIT=""
+ENV CAMPAIGN_COMMIT=${COMMIT}
 USER 10001
 # The database, original uploads and backups. Mount a persistent volume here.
 VOLUME /data
