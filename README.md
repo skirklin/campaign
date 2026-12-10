@@ -290,9 +290,11 @@ localhost without it, unless you pass `--no-auth`. With sign-in on:
   (the trident with Vulkan, to be reforged). It's on the Party tab, with a
   search and what it's all worth; each character's sheet and the Play
   view's Gear tab show what they carry with the party's unclaimed loot
-  below it. **Claim**, **Give…** and **Put back** hand a thing to someone,
-  and coin can be added, spent, handed over, or **shared** evenly among
-  the characters. Anyone in the campaign can change the party's own things
+  below it. **Claim**, **Give…** and **Put back** hand a thing to someone;
+  **Sell…** takes it out of the party's things and puts the price in the
+  seller's purse (or the party's), as one change that names the buyer.
+  Coin can be added, spent, handed over, or **shared** evenly among the
+  characters. Anyone in the campaign can change the party's own things
   and add to them; a character's things need the right to change that
   character. Every change is logged with who made it and the session, and
   shows on the item's and the character's world timeline.
@@ -307,7 +309,7 @@ localhost without it, unless you pass `--no-auth`. With sign-in on:
   sees "Xiphos sword of magical" and nothing of what it does, and their
   sheets don't count it, until the DM marks it known. Mundane loot is just a
   name, how many, notes and what each is worth. Session ingests and chat
-  use the same list (`inventory`, `add_items`, `give_item`, `change_coin`,
+  use the same list (`inventory`, `add_items`, `give_item`, `sell_item`, `change_coin`,
   `define_item`). A character exported as JSON carries their things with
   them, and importing one (or scanning a paper sheet) puts them back.
 

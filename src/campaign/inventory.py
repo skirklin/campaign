@@ -382,13 +382,51 @@ class Inventory:
         return text
 
     def remove(self, holding_id: int, reason: str = "") -> str:
-        """Gone from the party: sold, used up, lost."""
+        """Gone from the party: used up, lost (a sale is `sell`)."""
         row = self._row(holding_id)
         text = f"{self._label(row['name'], row['qty'])} gone from {self.holder_name(row['holder_id'])}" \
             + (f" ({reason})" if reason else "")
         with self.conn:
             self.conn.execute("DELETE FROM holdings WHERE id = ?", (holding_id,))
             self._log(text, row["item_id"], row["holder_id"], None)
+        return text
+
+    def sell(self, holding_id: int, price: dict[str, int], qty: int | None = None, buyer: int | None = None,
+             to_party: bool = False, reason: str = "") -> str:
+        """Sell some or all of a holding: it leaves the party, its price arrives, as one change.
+
+        The price goes to whoever sold it, or with `to_party` to the party's
+        purse. The buyer, when known, is named in the log (and so on their
+        timeline and the item's), but doesn't hold it in the party's
+        inventory: it's theirs now, not the party's left with them.
+        """
+        row = self._row(holding_id)
+        seller = row["holder_id"]
+        qty = row["qty"] if qty is None else qty
+        if qty < 1:
+            raise InventoryError("sell at least one")
+        if qty > row["qty"]:
+            raise InventoryError(f"only {row['qty']} × {row['name']} to sell")
+        price = self._check_coins(price)
+        if not price or any(v < 0 for v in price.values()):
+            raise InventoryError("say what it sold for; something given away is given, not sold")
+        if buyer is not None and self.character_of(buyer):
+            raise InventoryError(f"{self.holder_name(buyer)} is in the party: give it to them, and they hand over the coin")
+        purse_holder = None if to_party else seller
+        purse = self.purse(purse_holder)
+        for k, n in price.items():
+            purse[k] += n
+        who = self.holder_name(seller)
+        text = (f"{who[0].upper()}{who[1:]} sold {self._label(row['name'], qty)}"
+                + (f" to {self.holder_name(buyer)}" if buyer is not None else "") + f" for {coin_text(price)}"
+                + (", into the party's purse" if purse_holder != seller else "") + (f" ({reason})" if reason else ""))
+        with self.conn:
+            if qty == row["qty"]:
+                self.conn.execute("DELETE FROM holdings WHERE id = ?", (holding_id,))
+            else:
+                self.conn.execute("UPDATE holdings SET qty = qty - ?, updated_at = ? WHERE id = ?", (qty, now(), holding_id))
+            self._set_purse(purse_holder, purse)
+            self._log(text, row["item_id"], seller, buyer)
         return text
 
     def move(self, holding_id: int, to: int | None, qty: int | None = None, reason: str = "") -> str:

@@ -789,7 +789,7 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         list when changing spells, attacks or resources.
         Examples: {"hp": {"current": 17}}, {"conditions": ["poisoned"]}.
         What a character carries and their coin aren't on the sheet: they're
-        in the party's inventory (add_items, change_item, give_item, change_coin).
+        in the party's inventory (add_items, change_item, give_item, sell_item, change_coin).
 
         Numbers are built from parts and summed when shown, so record the
         parts, never a total: ability scores (not modifiers); each attack's
@@ -832,7 +832,7 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
                     " can't be changed here; what they carry is in the party's inventory.")
         if {"inventory", "currency"} & set(patch):
             return ("Rejected: what a character carries and their coin are in the party's inventory;"
-                    " use add_items, change_item, give_item or change_coin.")
+                    " use add_items, change_item, give_item, sell_item or change_coin.")
         updated = merge_patch(found["sheet"] if found else {"name": name}, patch)
         try:
             sheet = CharacterSheet.model_validate(updated)
@@ -993,7 +993,7 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
                     notes: str | None = None, value_gp: float | None = None, equipped: bool | None = None,
                     attuned: bool | None = None) -> str:
         """Change one of the party's items (an id from inventory): rename it, change how many, its notes or
-        what one is worth, equip or attune it. qty 0 removes it (sold, used up, lost).
+        what one is worth, equip or attune it. qty 0 removes it (used up, lost); a sale is sell_item.
 
         Args:
             item_id: The item's id from inventory.
@@ -1013,6 +1013,26 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
             qty: How many; all of them if not given.
         """
         return _attempt(lambda: inv.move(item_id, _holder(to), qty, reason))
+
+    def sell_item(item_id: int, price: dict[str, int], reason: str = "", qty: int | None = None,
+                  buyer: str | None = None, to_party: bool = False) -> str:
+        """Sell some or all of an item: it leaves the party and the price arrives, as one change. Use this for
+        any sale, rather than removing the item and adding coin.
+
+        Args:
+            item_id: The item's id from inventory.
+            price: What it sold for in all, by coin: {"gp": 500}.
+            reason: Anything more about the sale, e.g. "haggled up from 300".
+            qty: How many; all of them if not given.
+            buyer: Who bought it, by name (added as an NPC if the world doesn't know them); none if unknown.
+            to_party: The price goes to the party's purse rather than whoever sold it.
+        """
+        def run() -> str:
+            to = _holder(buyer) if buyer and buyer.strip() else None
+            if buyer and buyer.strip() and to is None:
+                raise InventoryError("the party can't buy from itself")
+            return inv.sell(item_id, price, qty, to, to_party, reason)
+        return _attempt(run)
 
     def change_coin(holder: str, change: dict[str, int], reason: str, to: str | None = None) -> str:
         """Gain or spend coin, or hand it over. A change, not a total: {"gp": 120} gains 120 gp,
@@ -1096,7 +1116,7 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
     ]
     writers = [add_recap, edit_session, record_fact, end_fact, retract_fact, edit_fact, party_learned, keep_from_party,
                add_journal_entry, delete_journal_entry, edit_journal_entry, set_alias, remove_alias, rename_entity,
-               delete_entity, update_character, create_character, add_party_member, refresh_from_dndbeyond, add_items, change_item, give_item, link_item, change_coin,
+               delete_entity, update_character, create_character, add_party_member, refresh_from_dndbeyond, add_items, change_item, give_item, sell_item, link_item, change_coin,
                split_party_coin, define_item]
     assert {f.__name__ for f in writers} == set(WRITE_TOOLS), "WRITE_TOOLS names the tools that change things"
     return readers + (writers if writable else [])
@@ -1108,5 +1128,5 @@ WRITE_TOOLS = (
     "keep_from_party", "add_journal_entry", "delete_journal_entry", "edit_journal_entry", "set_alias", "remove_alias",
     "rename_entity", "delete_entity",
     "update_character", "create_character", "add_party_member", "refresh_from_dndbeyond", "add_items", "change_item",
-    "give_item", "link_item", "change_coin", "split_party_coin", "define_item",
+    "give_item", "sell_item", "link_item", "change_coin", "split_party_coin", "define_item",
 )
