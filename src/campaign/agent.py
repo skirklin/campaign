@@ -103,7 +103,10 @@ sources:
   nobody recorded) is written up with add_recap as a session of its own,
   on the same timeline, and what happened in it is dated to that session:
   record_fact, end_fact, party_learned and add_journal_entry take session.
-  Write recaps oldest first, and only what the user tells you happened.
+  Put each recap where it happened in the order of play (add_recap's
+  before; move_session puts one right afterwards), and journal entries
+  where they happened in their session (add_journal_entry's before;
+  move_journal_entry). Write only what the user tells you happened.
 
 Answer from the tools, not from memory of the published adventure: this
 table may have changed things, and editions differ. Say "now" vs "before"
@@ -657,7 +660,13 @@ _DESCRIBE: dict[str, Callable[[dict[str, Any]], str]] = {
     "edit_fact": lambda a: "Rewrote a fact" + (f": {a['statement']}" if a.get("statement") else ""),
     "keep_from_party": lambda a: "Hid a fact from the players",
     "delete_journal_entry": lambda a: "Deleted a journal entry recorded by mistake",
-    "edit_journal_entry": lambda a: f"Rewrote a journal entry: {a.get('text', '')}",
+    "edit_journal_entry": lambda a: f"Rewrote a journal entry: {a['text']}" if a.get("text")
+                          else "Changed who a journal entry names",
+    "move_journal_entry": lambda a: f"Moved journal entry {a.get('event_id', '?')}"
+                          + (f" before entry {a['before']}" if a.get("before") is not None
+                             else f" to session {a['session']}" if a.get("session") is not None else ""),
+    "move_session": lambda a: f"Moved session {a.get('number', '?')}"
+                    + (f" before session {a['before']}" if a.get("before") is not None else " to the end"),
     "party_learned": lambda a: "Marked a fact as known to the party",
     "set_alias": lambda a: f"{a.get('entity', '?')} goes by “{a.get('alias', '')}”"
                  + ("" if a.get("party_knows", True) else " (secret from the party)"),
@@ -667,7 +676,8 @@ _DESCRIBE: dict[str, Callable[[dict[str, Any]], str]] = {
     "edit_session": lambda a: f"Rewrote session {a.get('number', '?')}"
                     + (f": {a['title']}" if a.get("title") else ""),
     "add_journal_entry": lambda a: f"Journal: {a.get('text', '')}",
-    "add_recap": lambda a: f"Recap: {a.get('title', '')}",
+    "add_recap": lambda a: f"Recap: {a.get('title', '')}"
+                 + (f", before session {a['before']}" if a.get("before") is not None else ""),
     "get_character": lambda a: f"Read {a.get('name', '')}'s sheet",
     "update_character": lambda a: f"Updated {a.get('name', '')}'s sheet" + (f": {a['reason']}" if a.get("reason") else ""),
     "create_character": lambda a: "Created a character",

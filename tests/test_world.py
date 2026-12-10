@@ -561,7 +561,7 @@ def test_the_schema_is_made_whole_and_the_deployed_database_brought_up_to_it(tmp
     assert s.schema_version == SCHEMA_VERSION
     camp = s.create_campaign("Odyssey", "dm")
     conv = s.create_conversation(camp, None, "Prep")
-    # The deployment as it stands: version 23, when a sheet said what each of its spells was.
+    # The deployment as it stands: version 24, when a sheet said what each of its spells was.
     said = {"school": "Enchantment", "casting_time": "1 reaction", "range": "60 feet", "components": "V",
             "duration": "Instantaneous", "concentration": False, "ritual": False, "description": "Silvery sparkles."}
     sheet = {"name": "Elysia", "spells": [
@@ -569,7 +569,7 @@ def test_the_schema_is_made_whole_and_the_deployed_database_brought_up_to_it(tmp
          "description": "D&D Beyond's words.", "notes": "big boom"},
         {"name": "Silvery Barbs", "level": 1, "prepared": False, "source": "", "spends": "", "notes": ""} | said]}
     hero = s.create_character(sheet, camp.id)
-    s.conn.executescript("DROP TABLE spells; PRAGMA user_version = 23;")
+    s.conn.executescript("DROP TABLE spells; PRAGMA user_version = 24;")
     s.close()
     s = Store(db)
     assert s.schema_version == SCHEMA_VERSION

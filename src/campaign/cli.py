@@ -15,6 +15,7 @@ from .config import db_path
 from .db import Campaign, Store
 from .inventory import Inventory
 from .spells import Catalog, SpellError
+from .version import commit
 
 app = typer.Typer(no_args_is_help=True, help="D&D campaign assistant.")
 char_app = typer.Typer(no_args_is_help=True, help="Character sheets.")
@@ -163,6 +164,7 @@ def info() -> None:
     show({
         "database": s.path,
         "schema_version": s.schema_version,
+        "commit": commit(),
         "originals": s.blobs.stats(),
         "backups": str(Path(s.path).parent / "backups"),
         "campaigns": [c.slug for c in s.campaigns()],

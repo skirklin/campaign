@@ -256,10 +256,15 @@ another campaign needs edit rights on it and membership of the target.
 
 **Merging to `main` deploys.** The Release workflow tests, builds and
 pushes the image, applies `deploy/k8s` with the image pinned to that
-digest, waits for the rollout, and checks `/healthz` through the public
-URL. Manifest changes ship the same way. Running the workflow by hand from
-the Actions tab redeploys; a `v*` tag also deploys, if you want to mark a
-version.
+digest, waits for the rollout, and checks through the public URL that
+`/healthz` reports the commit it built. Manifest changes ship the same
+way. Running the workflow by hand from the Actions tab redeploys; a `v*`
+tag also deploys, if you want to mark a version.
+
+**Which version is running:** `/healthz` (open, no sign-in) answers with
+the full `commit` hash the image was built from, the `schema_version` and
+when the server `started_at`. Over MCP, the `server_version` tool says the
+same, and the admin's campaigns page shows the short hash.
 
 **Rollback:** revert the commit on `main`, or run the workflow by hand on
 an older tag. For something immediate, point the Deployment at an earlier
