@@ -536,14 +536,20 @@ class World:
             self._remove_orphans()
         return gone
 
-    def edit_event(self, event_id: int, text: str) -> bool:
-        """Reword a journal entry. False if there's no such entry."""
-        if not text.strip():
+    def edit_event(self, event_id: int, text: str | None = None, entity_ids: list[int] | None = None) -> bool:
+        """Reword a journal entry, or change who it names as involved. False if there's no such entry."""
+        if self.event(event_id) is None or (text is not None and not text.strip()):
             return False
         with self.conn:
-            return self.conn.execute(
-                "UPDATE events SET text = ? WHERE id = ? AND campaign_id = ?",
-                (text.strip(), event_id, self.campaign.id)).rowcount > 0
+            if text is not None:
+                self.conn.execute("UPDATE events SET text = ? WHERE id = ?", (text.strip(), event_id))
+            if entity_ids is not None:
+                self.conn.execute("DELETE FROM event_entities WHERE event_id = ?", (event_id,))
+                self.conn.executemany("INSERT OR IGNORE INTO event_entities (event_id, entity_id) VALUES (?, ?)",
+                                      [(event_id, e) for e in entity_ids])
+        if entity_ids is not None:
+            self._remove_orphans()
+        return True
 
     def party_learned(self, fact_id: int, session: int) -> bool:
         if self._fact(fact_id) is None:
@@ -557,11 +563,31 @@ class World:
 
     # -- events ---------------------------------------------------------------
 
-    def add_event(self, text: str, session: int, run_id: int, entity_ids: list[int] = ()) -> int:
+    def event(self, event_id: int) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT id, session, position, text FROM events WHERE id = ? AND campaign_id = ?",
+                                (event_id, self.campaign.id)).fetchone()
+        return dict(row) if row else None
+
+    def _place(self, session: int, before: int | None) -> int:
+        """A free position in `session`: just before entry `before` (which must be in it; the
+        entries from there on move down one), or after its last entry. In the caller's transaction."""
+        if before is None:
+            row = self.conn.execute("SELECT coalesce(max(position), 0) + 1 FROM events WHERE campaign_id = ? AND session = ?",
+                                    (self.campaign.id, session)).fetchone()
+            return row[0]
+        at = self.event(before)
+        assert at is not None and at["session"] == session
+        self.conn.execute("UPDATE events SET position = position + 1 WHERE campaign_id = ? AND session = ? AND position >= ?",
+                          (self.campaign.id, session, at["position"]))
+        return at["position"]
+
+    def add_event(self, text: str, session: int, run_id: int, entity_ids: list[int] = (),
+                  before: int | None = None) -> int:
+        """Log an entry in `session`: after its last one, or just before entry `before` (in that session)."""
         with self.conn:
             event_id = self.conn.execute(
-                "INSERT INTO events (campaign_id, session, text, run_id, created_at) VALUES (?, ?, ?, ?, ?)",
-                (self.campaign.id, session, text.strip(), run_id, now()),
+                "INSERT INTO events (campaign_id, session, position, text, run_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (self.campaign.id, session, self._place(session, before), text.strip(), run_id, now()),
             ).lastrowid
             self.conn.executemany(
                 "INSERT OR IGNORE INTO event_entities (event_id, entity_id) VALUES (?, ?)",
@@ -569,9 +595,19 @@ class World:
             )
         return event_id
 
+    def move_event(self, event_id: int, session: int, before: int | None = None) -> bool:
+        """Put an entry at the end of `session`, or just before entry `before` (in that session)."""
+        if self.event(event_id) is None or before == event_id:
+            return False
+        with self.conn:
+            self.conn.execute("UPDATE events SET position = 0 WHERE id = ?", (event_id,))  # out of the way
+            self.conn.execute("UPDATE events SET session = ?, position = ? WHERE id = ?",
+                              (session, self._place(session, before), event_id))
+        return True
+
     def events(self, session: int | None = None, entity_id: int | None = None, limit: int = 500) -> list[dict[str, Any]]:
         sql = (
-            "SELECT ev.id, ev.session, ev.text, (SELECT json_group_array(json_object('id', e.id, 'name', e.name))"
+            "SELECT ev.id, ev.session, ev.position, ev.text, (SELECT json_group_array(json_object('id', e.id, 'name', e.name))"
             " FROM event_entities x JOIN entities e ON e.id = x.entity_id WHERE x.event_id = ev.id) AS entities"
             " FROM events ev WHERE ev.campaign_id = ?"
         )
@@ -582,7 +618,7 @@ class World:
         if entity_id is not None:
             sql += " AND ev.id IN (SELECT event_id FROM event_entities WHERE entity_id = ?)"
             params.append(entity_id)
-        sql += " ORDER BY ev.session DESC, ev.id DESC LIMIT ?"
+        sql += " ORDER BY ev.session DESC, ev.position DESC LIMIT ?"
         params.append(limit)
         rows = [dict(r) for r in self.conn.execute(sql, params)]
         for r in rows:
@@ -855,6 +891,51 @@ class World:
         rank = {k: i for i, k in enumerate(_LINK_ORDER)}
         return {"changes": sorted(changes.values(), key=lambda c: (rank.get(c["kind"], len(rank)), c["name"].lower())),
                 "inventory": inventory}
+
+    # -- the order of sessions ---------------------------------------------------
+
+    def _can_renumber(self) -> None:
+        """Sessions can't be renumbered under an ingest: what it reads and proposes is dated to its number."""
+        if pending := self.store.pending_ingests(self.campaign):
+            jobs = ", ".join(f"{j['id']} (session {j['session']})" for j in pending)
+            raise ValueError(f"an ingest is waiting to be read or reviewed: job {jobs}. Apply or cancel it first,"
+                             " then reorder")
+
+    def open_session_before(self, number: int) -> None:
+        """Make room for a session just before session `number`: it and every later session move one
+        on, with everything dated to them. Raises ValueError if sessions can't be renumbered now."""
+        self._can_renumber()
+        later = [x["number"] for x in self.store.sessions(self.campaign) if x["number"] >= number]
+        self.store.renumber_sessions(self.campaign, {n: n + 1 for n in later})
+
+    def move_session(self, number: int, before: int | None = None) -> dict[int, int]:
+        """Put session `number` just before session `before` (or after every other), with everything
+        dated to it. The sessions trade numbers among themselves, so each keeps its place in the
+        order but this one. Returns the renumbering (old -> new). Raises ValueError, changing
+        nothing, if a fact would end before it began, or if sessions can't be renumbered now."""
+        self._can_renumber()
+        order = [x["number"] for x in self.store.sessions(self.campaign)]
+        slots = list(order)
+        order.remove(number)
+        order.insert(order.index(before) if before is not None else len(order), number)
+        moves = {old: new for old, new in zip(order, slots) if old != new}
+        renumber = lambda n: moves.get(n, n)  # noqa: E731
+        backwards = [
+            r for r in self.conn.execute(
+                "SELECT f.id, f.statement, f.valid_from, f.valid_to, e.name FROM facts f"
+                " JOIN entities e ON e.id = f.entity_id WHERE f.campaign_id = ? AND f.valid_to IS NOT NULL"
+                " ORDER BY f.id", (self.campaign.id,))
+            if renumber(r["valid_from"]) > renumber(r["valid_to"])
+        ]
+        if backwards:
+            raise ValueError(
+                "that would end facts before they began: " + "; ".join(
+                    f"fact {r['id']} about {r['name']} ({r['statement']!r}) is true from session {r['valid_from']}"
+                    f" to {r['valid_to']}" for r in backwards[:10])
+                + (f"; and {len(backwards) - 10} more" if len(backwards) > 10 else "")
+                + ". Correct those facts' sessions first (retract and record them again), then move it")
+        self.store.renumber_sessions(self.campaign, moves)
+        return moves
 
     def timeline(self, entity_id: int) -> list[dict[str, Any]]:
         """What changed for an entity, session by session: facts starting and ending, and events."""

@@ -209,15 +209,18 @@ CREATE TRIGGER runs_bd BEFORE DELETE ON runs BEGIN
     UPDATE facts SET valid_to = NULL, closed_by_run = NULL WHERE closed_by_run = old.id;
 END;
 
--- What happened, in order.
+-- What happened, in order: by session, then by position within it (an entry
+-- written up later can go before ones already there).
 CREATE TABLE events (
     id           INTEGER PRIMARY KEY,
     campaign_id  INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
     session      INTEGER NOT NULL,
+    position     INTEGER NOT NULL,
     text         TEXT NOT NULL,
     run_id       INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
     created_at   TEXT NOT NULL
 );
+CREATE INDEX events_order ON events(campaign_id, session, position);
 CREATE TABLE event_entities (
     event_id   INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
     entity_id  INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
@@ -464,7 +467,7 @@ CREATE INDEX inventory_log_campaign ON inventory_log(campaign_id, id);
 # While this is a prototype there are no migrations: a schema change edits
 # SCHEMA and bumps the version, and if the data in the one deployment is worth
 # keeping, a step from the version before goes in UPGRADES until it has run.
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 # Steps that bring the deployed database up to SCHEMA_VERSION, keyed by the
 # version they start from. Delete each once the deployment has taken it.
@@ -483,8 +486,27 @@ UPDATE sources SET title = trim(replace(title, '_', ' '))
  WHERE kind != 'transcript' AND filename IS NOT NULL AND title || '.' = substr(filename, 1, length(title) + 1);
 """
 
+# 23: a journal entry has a position in its session, so entries can be put in order.
+_EVENT_ORDER = """
+CREATE TABLE events_new (
+    id           INTEGER PRIMARY KEY,
+    campaign_id  INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    session      INTEGER NOT NULL,
+    position     INTEGER NOT NULL,
+    text         TEXT NOT NULL,
+    run_id       INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    created_at   TEXT NOT NULL
+);
+INSERT INTO events_new SELECT id, campaign_id, session,
+       row_number() OVER (PARTITION BY campaign_id, session ORDER BY id), text, run_id, created_at FROM events;
+DROP TABLE events;
+ALTER TABLE events_new RENAME TO events;
+CREATE INDEX events_order ON events(campaign_id, session, position);
+"""
+
 UPGRADES: dict[int, str] = {
-    22: _ALIASES_KNOWN,
+    23: _EVENT_ORDER,
+    22: _ALIASES_KNOWN + _EVENT_ORDER,
     # 21: a session has as many uploads as it was given (its ingest runs), not one source.
     21: """
 ALTER TABLE runs ADD COLUMN recap_before TEXT;
@@ -524,7 +546,7 @@ CREATE TABLE sessions_new (
 INSERT INTO sessions_new SELECT id, campaign_id, number, played_on, title, summary, kind, covers FROM sessions;
 DROP TABLE sessions;
 ALTER TABLE sessions_new RENAME TO sessions;
-""" + _ALIASES_KNOWN,
+""" + _ALIASES_KNOWN + _EVENT_ORDER,
 }
 
 
@@ -941,15 +963,20 @@ class Store:
         with self.conn:
             self.conn.execute(f"UPDATE jobs SET {cols}, updated_at = ? WHERE id = ?", (*fields.values(), now(), job_id))
 
+    def pending_ingests(self, campaign: Campaign) -> list[dict[str, Any]]:
+        """Ingests still waiting to happen or to be reviewed: their job id and session, oldest first."""
+        rows = self.conn.execute(
+            "SELECT id, json_extract(input, '$.session') AS session FROM jobs"
+            " WHERE campaign_id = ? AND kind = 'ingest' AND (state IN ('wanted', 'running')"
+            " OR (state = 'done' AND json_extract(result, '$.review') = 'pending')) ORDER BY id",
+            (campaign.id,),
+        )
+        return [dict(r) for r in rows]
+
     def next_ingest_session(self, campaign: Campaign) -> int:
         """The next session number, counting ingests still waiting to happen or to be reviewed."""
-        row = self.conn.execute(
-            "SELECT max(json_extract(input, '$.session')) AS n FROM jobs"
-            " WHERE campaign_id = ? AND kind = 'ingest' AND (state IN ('wanted', 'running')"
-            " OR (state = 'done' AND json_extract(result, '$.review') = 'pending'))",
-            (campaign.id,),
-        ).fetchone()
-        return max(self.next_session_number(campaign), (row["n"] or 0) + 1)
+        pending = max((j["session"] for j in self.pending_ingests(campaign)), default=0)
+        return max(self.next_session_number(campaign), pending + 1)
 
     def add_job_log(self, job_id: int, entries: list[tuple[str, str]], replace_last: bool = False) -> None:
         """Append log entries; with replace_last, the first one rewrites the last row (a text line still growing)."""
@@ -1348,6 +1375,48 @@ class Store:
             (campaign.id,),
         ).fetchone()
         return row["n"]
+
+    def renumber_sessions(self, campaign: Campaign, numbers: dict[int, int]) -> None:
+        """Give sessions new numbers (old -> new), and with them everything dated to them: facts'
+        ranges and when the party learned them, names, journal entries, runs, the inventory's log,
+        and the ingests that read them. Session 0, the world before play, stays. The caller makes
+        sure the result is a valid order (World.open_session_before, World.move_session)."""
+        moves = {old: new for old, new in numbers.items() if old != new}
+        if not moves:
+            return
+        if 0 in moves or 0 in moves.values():
+            raise ValueError("session 0 is the world before play: it doesn't move")
+        whens = ", ".join("?" * len(moves))
+        olds = list(moves)
+
+        def remap(expr: str) -> tuple[str, list[int]]:
+            cases = " ".join("WHEN ? THEN ?" for _ in moves)
+            return f"CASE {expr} {cases} ELSE {expr} END", [n for pair in moves.items() for n in pair]
+
+        def update(table: str, col: str, where: str = "campaign_id = ?") -> None:
+            case, args = remap(col)
+            self.conn.execute(f"UPDATE {table} SET {col} = {case} WHERE {where} AND {col} IN ({whens})",
+                              [*args, campaign.id, *olds])
+
+        with self.conn:
+            # Through negatives, so no two sessions share a number on the way.
+            case, args = remap("number")
+            self.conn.execute(f"UPDATE sessions SET number = -({case}) WHERE campaign_id = ? AND number IN ({whens})",
+                              [*args, campaign.id, *olds])
+            self.conn.execute("UPDATE sessions SET number = -number WHERE campaign_id = ? AND number < 0", (campaign.id,))
+            for col in ("valid_from", "valid_to", "party_knows_from"):
+                update("facts", col)
+            update("aliases", "party_knows_from",
+                   "entity_id IN (SELECT id FROM entities WHERE campaign_id = ?)")
+            update("events", "session")
+            update("runs", "session")
+            update("inventory_log", "session")
+            for col in ("input", "result"):
+                case, args = remap(f"json_extract({col}, '$.session')")
+                self.conn.execute(
+                    f"UPDATE jobs SET {col} = json_set({col}, '$.session', {case}) WHERE campaign_id = ?"
+                    f" AND kind = 'ingest' AND json_extract({col}, '$.session') IN ({whens})",
+                    [*args, campaign.id, *olds])
 
     # -- OAuth (remote MCP) -----------------------------------------------------
 

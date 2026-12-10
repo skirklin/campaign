@@ -445,25 +445,63 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
             return session
         return f"There's no session {session}; list_sessions shows them, and add_recap adds one for past play."
 
-    def add_recap(title: str, summary: str, covers: int | None = None, played: str = "") -> str:
+    def add_recap(title: str, summary: str, covers: int | None = None, played: str = "",
+                  before: int | None = None) -> str:
         """Write up a stretch of past play that has no transcript (the campaign before the app, or
         sessions nobody recorded) as a recap: a session record on the same timeline as played
         sessions, so what happened in it is dated and found like everything else.
 
-        Add recaps oldest first; each comes after every session so far. Then date what happened in
-        it to its number: record_fact, end_fact, party_learned and add_journal_entry take session.
-        To rewrite a recap, use edit_session.
+        A recap goes after every session so far, unless `before` puts it where it happened: just
+        before that session, which moves it and every later session one number on, with everything
+        dated to them (facts, names, journal entries). Then date what happened in the recap to its
+        number: record_fact, end_fact, party_learned and add_journal_entry take session. To rewrite
+        a recap, use edit_session; to put one in its place afterwards, move_session.
 
         Args:
             title: A few words, e.g. "Estoria and the Great Labors".
             summary: The recap a player could read: what happened, in order.
             covers: About how many sessions of play it stands for.
             played: When, roughly, e.g. "2024".
+            before: The session it came just before, from list_sessions.
         """
-        number = store.next_ingest_session(campaign)
+        if before is None:
+            number = store.next_ingest_session(campaign)
+        else:
+            if not any(x["number"] == before for x in store.sessions(campaign)):
+                return f"There's no session {before}; list_sessions shows them."
+            try:
+                world.open_session_before(before)
+            except ValueError as err:
+                return f"Not added: {err}."
+            number = before
         store.upsert_session(campaign, number, played_on=played or None, title=title.strip(),
                              summary=summary.strip(), kind="recap", covers=covers)
-        return f"Recap {number}: {title.strip()}" + (f" (about {covers} sessions)" if covers else "") + "."
+        out = f"Recap {number}: {title.strip()}" + (f" (about {covers} sessions)" if covers else "") + "."
+        return out + (f" Sessions from {before} on are one number later." if before is not None else "")
+
+    def move_session(number: int, before: int | None = None) -> str:
+        """Put a session (a recap or a played one) where it belongs in the order of play, with
+        everything dated to it: its facts, names and journal entries. The sessions between trade
+        numbers, so the moved one, and those it passes, are renumbered; read list_sessions again
+        afterwards. Refused if a fact would end before it began.
+
+        Args:
+            number: The session to move, from list_sessions.
+            before: The session it should come just before; leave out to make it the latest.
+        """
+        numbers = [x["number"] for x in store.sessions(campaign)]
+        for n in (number, before):
+            if n is not None and n not in numbers:
+                return f"There's no session {n}; list_sessions shows them."
+        if before == number:
+            return f"Session {number} can't go before itself."
+        try:
+            moves = world.move_session(number, before)
+        except ValueError as err:
+            return f"Not moved: {err}."
+        if not moves:
+            return f"Session {number} is there already."
+        return "Moved. Sessions renumbered: " + ", ".join(f"{a} is now {b}" for a, b in sorted(moves.items())) + "."
 
     def edit_session(number: int, title: str | None = None, summary: str | None = None,
                      covers: int | None = None, played: str | None = None) -> str:
@@ -612,17 +650,68 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
             return f"Deleted journal entry {event_id}."
         return f"No journal entry {event_id}."
 
-    def edit_journal_entry(event_id: int, text: str) -> str:
+    def edit_journal_entry(event_id: int, text: str | None = None, entities: list[str] | None = None) -> str:
         """Reword a journal entry, from any session: to correct it, or to take out what the players
-        mustn't read (everyone in the campaign reads the journal).
+        mustn't read (everyone in the campaign reads the journal). Or change who it says was involved.
+        move_journal_entry changes where it is.
 
         Args:
             event_id: The entry's id, from recent_journal.
             text: The entry as it should read.
+            entities: Everyone involved, by name or alias (replacing those it names now).
         """
-        if world.edit_event(event_id, text):
+        if text is not None and not text.strip():
+            return "An entry needs text; delete_journal_entry removes one."
+        ids = None
+        if entities is not None:
+            found = _resolve_all(entities)
+            if isinstance(found, str):
+                return found
+            ids = found
+        if world.edit_event(event_id, text, ids):
             return f"Journal entry {event_id} rewritten."
-        return f"No journal entry {event_id}." if text.strip() else "An entry needs text; delete_journal_entry removes one."
+        return f"No journal entry {event_id}."
+
+    def move_journal_entry(event_id: int, before: int | None = None, session: int | None = None) -> str:
+        """Put a journal entry where it happened: just before another entry (in that one's session),
+        or at the end of a session. For entries written up out of order, or dated to the wrong session.
+
+        Args:
+            event_id: The entry to move, from recent_journal.
+            before: The entry it happened just before.
+            session: The session it happened in, when it goes after everything there (without `before`).
+        """
+        if world.event(event_id) is None:
+            return f"No journal entry {event_id}."
+        where = _entry_place(before, session)
+        if isinstance(where, str):
+            return where
+        when, before = where
+        if before == event_id:
+            return "An entry can't go before itself."
+        world.move_event(event_id, when, before)
+        return f"Journal entry {event_id} is now in session {when}" + (
+            f", just before entry {before}." if before is not None else ", after everything else in it.")
+
+    def _resolve_all(names: list[str]) -> list[int] | str:
+        """Entities by name or alias, or a message naming the ones that aren't anyone."""
+        found = {n: world.resolve(n) for n in names}
+        if missing := [n for n, e in found.items() if e is None]:
+            return f"No entity called {', '.join(map(repr, missing))}. Check find_entities, or record_fact to add one."
+        return [e["id"] for e in found.values()]
+
+    def _entry_place(before: int | None, session: int | None) -> tuple[int, int | None] | str:
+        """Where a journal entry goes, as (session, before): before an entry, in its session; or at the
+        end of a session (the latest, without either). A string says why it can't go there."""
+        if before is None:
+            when = _when(session)
+            return when if isinstance(when, str) else (when, None)
+        at = world.event(before)
+        if at is None:
+            return f"No journal entry {before}."
+        if session is not None and session != at["session"]:
+            return f"Entry {before} is in session {at['session']}, not {session}; leave session out to go before it."
+        return at["session"], before
 
     # -- names ---------------------------------------------------------------
 
@@ -732,24 +821,28 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         ok = world.party_learned(fact_id, when)
         return f"The party knows fact {fact_id} as of session {when}." if ok else "Nothing to change."
 
-    def add_journal_entry(text: str, entities: list[str] | None = None, session: int | None = None) -> str:
-        """Append an event to the journal, e.g. "The party killed Morgantha and freed the children."
+    def add_journal_entry(text: str, entities: list[str] | None = None, session: int | None = None,
+                          before: int | None = None) -> str:
+        """Log an event in the journal, e.g. "The party killed Morgantha and freed the children."
 
-        One entry per meaningful event, in the order they happened. Record
-        the resulting changes (Morgantha's status, the children's location)
-        with record_fact as well.
+        One entry per meaningful event, in the order they happened: each goes after the last
+        entry of its session, unless `before` puts it just before an entry already there (for
+        something written up later). Record the resulting changes (Morgantha's status, the
+        children's location) with record_fact as well.
 
         Args:
             text: What happened, in past tense, naming who was involved.
             entities: Names or aliases of the entities involved.
             session: When it happened, if earlier than the latest session (a recap's number).
+            before: The id of the entry (from recent_journal) it happened just before; it goes in that entry's session.
         """
         ids = [e["id"] for e in (world.resolve(n) for n in entities or []) if e]
-        when = _when(session)
-        if isinstance(when, str):
-            return when
-        event_id = world.add_event(text, when, ctx.run(), ids)
-        return f"Logged event {event_id} in session {when}."
+        where = _entry_place(before, session)
+        if isinstance(where, str):
+            return where
+        when, before = where
+        event_id = world.add_event(text, when, ctx.run(), ids, before=before)
+        return f"Logged event {event_id} in session {when}" + (f", just before entry {before}." if before is not None else ".")
 
     # -- characters ----------------------------------------------------------
 
@@ -1114,8 +1207,8 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         get_character,
         inventory,
     ]
-    writers = [add_recap, edit_session, record_fact, end_fact, retract_fact, edit_fact, party_learned, keep_from_party,
-               add_journal_entry, delete_journal_entry, edit_journal_entry, set_alias, remove_alias, rename_entity,
+    writers = [add_recap, move_session, edit_session, record_fact, end_fact, retract_fact, edit_fact, party_learned, keep_from_party,
+               add_journal_entry, move_journal_entry, delete_journal_entry, edit_journal_entry, set_alias, remove_alias, rename_entity,
                delete_entity, update_character, create_character, add_party_member, refresh_from_dndbeyond, add_items, change_item, give_item, sell_item, link_item, change_coin,
                split_party_coin, define_item]
     assert {f.__name__ for f in writers} == set(WRITE_TOOLS), "WRITE_TOOLS names the tools that change things"
@@ -1124,8 +1217,8 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
 
 # The tools that change the campaign: left out for a viewer, and only proposed during an ingest the DM reviews.
 WRITE_TOOLS = (
-    "add_recap", "edit_session", "record_fact", "end_fact", "retract_fact", "edit_fact", "party_learned",
-    "keep_from_party", "add_journal_entry", "delete_journal_entry", "edit_journal_entry", "set_alias", "remove_alias",
+    "add_recap", "move_session", "edit_session", "record_fact", "end_fact", "retract_fact", "edit_fact", "party_learned",
+    "keep_from_party", "add_journal_entry", "move_journal_entry", "delete_journal_entry", "edit_journal_entry", "set_alias", "remove_alias",
     "rename_entity", "delete_entity",
     "update_character", "create_character", "add_party_member", "refresh_from_dndbeyond", "add_items", "change_item",
     "give_item", "sell_item", "link_item", "change_coin", "split_party_coin", "define_item",
