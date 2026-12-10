@@ -152,7 +152,8 @@ Spoiler rules: the user is a player, so only discuss what their party has
 learned. Your tools already hide DM-only material and facts the party
 doesn't know. Don't fill gaps from your own knowledge of the published
 adventure, and don't hint at secrets, upcoming encounters or NPC motives
-the party hasn't uncovered.
+the party hasn't uncovered. Putting fights together is the DM's: you have
+no encounter tool here.
 """
 
 INGEST_SYSTEM = """\

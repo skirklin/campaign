@@ -98,7 +98,7 @@ export async function shareView() {
           await forgetShare();
           remember(slug);
           toast(`Reading ${name} for session ${r.session}`);
-          location.hash = `#/campaigns/${slug}/ingest`;
+          location.hash = `#/campaigns/${slug}/sessions`;
         } catch (err) {
           busy(submit, false);
           toast(err.message, true);

@@ -41,29 +41,30 @@ export async function campaignList() {
   );
 }
 
+// Few and short, so they fit on a phone in one row. Members is a link by the campaign's name;
+// Encounters is the DM's alone.
 const TABS = [
   ["ask", "Ask"],
-  ["encounters", "Encounters"],
-  ["ingest", "Sessions"],
+  ["sessions", "Sessions"],
   ["party", "Party"],
-  ["reference", "Reference"],
-  ["state", "World state"],
-  ["members", "Members"],  // only with sign-in on
+  ["encounters", "Encounters"],
+  ["world", "World"],
 ];
 
 export async function campaignView(slug, tab, arg) {
   const [campaigns, me] = await Promise.all([api("GET", "/api/campaigns"), whoami()]);
   const c = campaigns.find((x) => x.slug === slug);
   if (!c) throw new Error(`No campaign "${slug}".`);
-  const tabs = TABS.filter(([key]) => key !== "members" || !me.local);
   const body = h("div.tab-body", h("p.muted", "Loading…"));
-  const render = { ask: askTab, encounters: encountersTab, ingest: sessionsTab, party: partyTab, reference: referenceTab, state: stateTab, journal: sessionsTab, members: membersTab }[tab] || sessionsTab;
+  const render = { ask: askTab, sessions: sessionsTab, party: partyTab, encounters: c.role === "dm" && encountersTab,
+    world: worldTab, members: membersTab }[tab] || askTab;
   render(c, me, arg).then((el) => body.replaceChildren(el), (err) => body.replaceChildren(h("p.empty", err.message)));
   return h("section.page",
     h("div.page-head.campaign-head", h("h1", c.name), h(`span.badge.${c.role}`, c.role === "dm" ? "DM" : "Player"),
-      !canEdit(c) && h("span.badge", "view only"), h("span.spacer"), quickFind(c)),
-    h("nav.tabs", tabs.map(([key, label]) => h("a", { href: `#/campaigns/${slug}/${key}`,
-      className: key === tab || (key === "ingest" && tab === "journal") ? "active" : "" }, label))),
+      !canEdit(c) && h("span.badge", "view only"),
+      !me.local && h(`a.head-link${tab === "members" ? ".active" : ""}`, { href: `#/campaigns/${slug}/members` }, "Members"),
+      h("span.spacer"), quickFind(c)),
+    h("nav.tabs", TABS.filter(([key]) => key !== "encounters" || c.role === "dm").map(([key, label]) => h("a", { href: `#/campaigns/${slug}/${key}`, className: key === tab ? "active" : "" }, label))),
     body,
   );
 }
@@ -339,7 +340,7 @@ function campaignHome(c) {
   const el = h("div.campaign-home");
   Promise.all([
     api("GET", `${base}/sessions`), api("GET", `${base}/entities?kind=quest&in_play=true`),
-    api("GET", `${base}/characters`), api("GET", `${base}/encounters`).catch(() => []),
+    api("GET", `${base}/characters`), c.role === "dm" ? api("GET", `${base}/encounters`).catch(() => []) : [],
   ]).then(([sessions, quests, party, fights]) => {
     const last = sessions.sessions[sessions.sessions.length - 1];
     const open = quests.entities.filter((q) => !DONE.test(q.current.status || "")).slice(0, 6);
@@ -509,9 +510,11 @@ export async function sessionView(slug, number) {
   const inventory = d.inventory.length > 0 && h("section.card", h("h2", "The party's inventory"),
     h("ul.notes", d.inventory.map((t) => h("li.note", t))));
   if (inventory) wiki.link(inventory);
+  const pager = () => h("nav.session-pager", page(d.previous, `← ${name.heading(d.previous)}`) || h("span"),
+    page(d.next, `${name.heading(d.next)} →`) || h("span"));
   return h("section.page.session-page",
-    h("div.page-head", h("a", { href: `#/campaigns/${slug}/ingest` }, `← ${c.name}: sessions`), h("span.spacer"),
-      h("span.session-nav", page(d.previous, `← ${name.heading(d.previous)}`), page(d.next, `${name.heading(d.next)} →`))),
+    h("div.page-head", h("a", { href: `#/campaigns/${slug}/sessions` }, "← Sessions"), h("span.spacer"),
+      h("span.session-nav", page(d.previous, "← Previous"), page(d.next, "Next →"))),
     h("h1", s.kind === "recap" ? s.title || `Recap ${s.number}` : name.heading(s.number)),
     (s.kind === "recap" || s.played_on) && h("p.muted", [s.kind === "recap"
       ? (s.covers ? `A recap of about ${s.covers} sessions` : "A recap") : "", s.played_on ? `played ${s.played_on}` : ""]
@@ -521,12 +524,37 @@ export async function sessionView(slug, number) {
     changes.length > 0 && h("section.card.changes", h("h2", "What changed"), changes),
     inventory,
     !journal && !changes.length && !inventory && h("p.empty", "Nothing was recorded about this session beyond its recap."),
+    uploads(c, s),
+    pager(),
   );
+}
+
+// What a session was read from: each upload on its own, to take back without the rest.
+function uploads(c, s) {
+  if (!s.uploads.length) return "";
+  return h("section.card.session-uploads", h("h2", "Read from"), h("ul", s.uploads.map((u) => h("li",
+    u.source_id ? h("a", { href: `#/campaigns/${c.slug}/source/${u.source_id}` }, u.name) : h("span", u.name),
+    h("span.muted.small", ` · ${u.facts} facts, ${u.events} journal entries`),
+    canEdit(c) && h("button.danger.small", {
+      onclick: async () => {
+        const rest = s.uploads.length > 1 ? " The session's other uploads stay." : "";
+        if (!confirm(`Take back what “${u.name}” recorded about session ${s.number}?${rest}`)) return;
+        try {
+          const r = await api("POST", `/api/campaigns/${c.slug}/uploads/${u.id}/revert`);
+          toast(`Took back “${u.name}”: ${r.facts} facts and ${r.events} journal entries removed, ${r.reopened} earlier facts reopened`
+            + (r.session_removed ? `; session ${s.number} had nothing else, so it's gone` : ""));
+          if (r.session_removed) location.hash = `#/campaigns/${c.slug}/sessions`;
+          else window.dispatchEvent(new HashChangeEvent("hashchange"));  // show the page as it is now
+        } catch (err) {
+          toast(err.message, true);
+        }
+      },
+    }, "Revert")))));
 }
 
 // -- sessions & ingest ---------------------------------------------------------
 
-// The campaign's timeline: each session, newest first, opening to its recap and what happened in it
+// The campaign's timeline: each session, newest first, a tap from its page
 // (the journal), and the sessions' notes waiting for the DM's review.
 async function sessionsTab(c) {
   const base = `/api/campaigns/${c.slug}`;
@@ -538,34 +566,16 @@ async function sessionsTab(c) {
     const items = journal.filter((e) => e.session === n);
     return items.length > 0 && h("div.session-events", h("h3", "What happened"), h("ol", items.map((e) => journalEntry(c, e, wiki))));
   };
+  // Each session is one tap from its page, which has the rest: recap, journal, what changed, uploads.
   const renderSessions = (sessions) => list.replaceChildren(
     sessions.length === 0 && !journal.length ? h("p.empty", "No sessions yet.") : "",
-    ...[...sessions].reverse().map((s) => h("details.card.session",
-      h("summary",
+    ...[...sessions].reverse().map((s) => h("a.card.session-link", { href: `#/campaigns/${c.slug}/session/${s.number}` },
+      h("div.session-link-head",
         h("span.session-num", `#${s.number}`),
         h("strong", s.title || "(untitled)"),
-        s.kind === "recap" && h("span.muted", s.covers ? `a recap of about ${s.covers} sessions` : "a recap"),
-        s.played_on && h("span.muted", s.played_on)),
-      recap(s, wiki),
-      h("p.small", h("a", { href: `#/campaigns/${c.slug}/session/${s.number}` }, "The session's page, with what it changed →")),
-      happened(s.number),
-      uploads(s),
-    )),
+        h("span.muted.small", s.kind === "recap" ? (s.covers ? `~${s.covers} sessions` : "recap") : s.played_on || "")),
+      s.summary && h("p.session-gist", s.summary))),
   );
-  // What a session was read from: each upload on its own, to take back without the rest.
-  const uploads = (s) => s.uploads.length > 0 && h("div.session-uploads", h("h3", "Read from"), h("ul", s.uploads.map((u) => h("li",
-    u.source_id ? h("a", { href: `#/campaigns/${c.slug}/source/${u.source_id}` }, u.name) : h("span", u.name),
-    h("span.muted.small", ` · ${u.facts} facts, ${u.events} journal entries`),
-    canEdit(c) && h("button.danger.small", {
-      onclick: async () => {
-        const rest = s.uploads.length > 1 ? " The session's other uploads stay." : "";
-        if (!confirm(`Take back what “${u.name}” recorded about session ${s.number}?${rest}`)) return;
-        const r = await api("POST", `${base}/uploads/${u.id}/revert`);
-        toast(`Took back “${u.name}”: ${r.facts} facts and ${r.events} journal entries removed, ${r.reopened} earlier facts reopened`
-          + (r.session_removed ? `; session ${s.number} had nothing else, so it's gone` : ""));
-        refresh();
-      },
-    }, "Revert")))));
   // What the book set up before play, if anything was logged for it.
   const beforePlay = () => happened(0) && h("details.card.session", h("summary", h("span.session-num", "#0"), h("strong", "Before play")), happened(0));
   const renderAll = (sessions) => { renderSessions(sessions); const b = beforePlay(); if (b) list.append(b); };
@@ -680,11 +690,11 @@ async function sessionsTab(c) {
       + "works out what it changes about NPCs, quests and the journal, and brings that back for you to review. "
       + "Takes a few minutes, and carries on in the background: you can close this page.")),
     h("p.muted.small", "Background, lore or plans for later aren't something that happened in a session: add those under ",
-      h("a", { href: `#/campaigns/${c.slug}/reference` }, "Reference"), "."),
+      h("a", { href: `#/campaigns/${c.slug}/world` }, "World"), ", as books and notes."),
   );
 
   // What's been played first; adding to it folds away beneath, open when there's nothing yet.
-  return h("div", reviews, h("h2.section-title", "Sessions"), list, jobs.el,
+  return h("div", reviews, list, jobs.el,
     canEdit(c) && h("details.add-panel", { open: !data.sessions.length }, h("summary", "+ Add to a session"), form));
 }
 
@@ -826,6 +836,12 @@ function jobPanel(c, id, opts) {
 
 // -- reference material ----------------------------------------------------------
 
+// The world: who and what the party has met, under the books and notes it's read from, folded away.
+async function worldTab(c) {
+  const [state, books] = await Promise.all([stateTab(c), referenceTab(c)]);
+  return h("div", h("details.card.books", h("summary", h("h2", "Books and notes")), books), state);
+}
+
 async function referenceTab(c) {
   const base = `/api/campaigns/${c.slug}`;
   const list = h("div.rows");
@@ -901,7 +917,7 @@ async function referenceTab(c) {
       );
     }));
   };
-  return h("div", h("h2.section-title", "Books and notes"), list,
+  return h("div", list,
     canEdit(c) && h("details.add-panel", h("summary", "+ Add a book or notes"), form),
     h("h2.section-title", "Search"), h("form.inline-form", { onsubmit: search }, q, h("button", { type: "submit" }, "Search")), results);
 }
@@ -1117,7 +1133,7 @@ export async function sourceView(slug, sourceId) {
   });
 
   return h("section.page",
-    h("div.page-head", h("a", { href: `#/campaigns/${slug}/reference` }, `← ${c.name}`)),
+    h("div.page-head", h("a", { href: `#/campaigns/${slug}/world` }, `← ${c.name}`)),
     h("div.page-head", head, status),
     h("h2.section-title", "Outline"),
     outlineEl,
@@ -1328,7 +1344,7 @@ export async function entityView(slug, id) {
   if (e.summary) wiki.link(summary, { self: e.id });
   renderAt();
   return h("section.page",
-    h("div.page-head", h("a", { href: `#/campaigns/${slug}/state` }, `← ${c.name}`)),
+    h("div.page-head", h("a", { href: `#/campaigns/${slug}/world` }, `← ${c.name}`)),
     h("div.page-head", h("h1", e.name), h("span.badge", kindName(e.kind)), statusBadge(e.current.status),
       e.character && h("a", { href: `#/characters/${e.character.id}` }, "Character sheet →"),
       h("span.spacer"), !e.summary && summary, editButton),
