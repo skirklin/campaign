@@ -57,8 +57,8 @@ GitHub Actions: push to main ─▶ test ─▶ ghcr.io/skirklin/campaign:sha-�
   read Secrets.
 - **No Claude API key exists.** The app signs in with workload identity
   federation: Kubernetes gives the pod a token for its `campaign`
-  ServiceAccount, meant for `https://api.anthropic.com` and good for an
-  hour, and the SDK trades it for an Anthropic token that lasts minutes.
+  ServiceAccount, meant for `https://api.anthropic.com` and good for ten
+  minutes, and the app trades it for an Anthropic token that lasts minutes.
   Nothing long-lived can leak, and there's nothing to rotate.
 
 ## One-time setup
@@ -149,7 +149,14 @@ pod's ServiceAccount token instead. Setting that up, once:
      app's workspace, so its spending is separate.
    - **Rule:** subject `system:serviceaccount:campaign:campaign` (exact),
      audience `https://api.anthropic.com`, scope `workspace:inference`, the
-     app's workspace only, token lifetime 600 s.
+     app's workspace only, token lifetime 600 s. That must be at least the
+     projected token's `expirationSeconds` (600 in `deployment.yaml`).
+     Anthropic takes each Kubernetes token once (the issuer's `check_jti`,
+     on by default; a second trade is refused as `jti_reused`), so the app
+     trades each one once and lives on what it gave until the kubelet
+     writes the next, eight minutes in (`signin.py`). A trade lasts at
+     least as long as the token it used, so the next is always there in
+     time.
 3. **Put the rule's IDs in `deployment.yaml`**: `ANTHROPIC_FEDERATION_RULE_ID`,
    `ANTHROPIC_ORGANIZATION_ID` and `ANTHROPIC_WORKSPACE_ID`. They're not
    secrets. `ANTHROPIC_API_KEY` must not be set anywhere the pod can see:

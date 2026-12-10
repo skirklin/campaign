@@ -91,9 +91,12 @@ spec:
           persistentVolumeClaim: {claimName: campaign-data}
         - name: tmp
           emptyDir: {}
-        # The ServiceAccount's token for the Claude API alone (its audience), good for
-        # an hour; the kubelet renews it before then and the SDK rereads the file.
+        # The ServiceAccount's token for the Claude API alone (its audience). Anthropic
+        # takes each token once, so the app trades each one once and lives on what it
+        # gave (signin.py) until the kubelet writes the next, at 80% of its life (8 min).
+        # The trade lasts at least as long as this token does when the federation
+        # rule's lifetime is at least 600 s, so there's always a fresh one in time.
         - name: anthropic-token
           projected:
             sources:
-              - serviceAccountToken: {audience: "https://api.anthropic.com", expirationSeconds: 3600, path: token}
+              - serviceAccountToken: {audience: "https://api.anthropic.com", expirationSeconds: 600, path: token}
