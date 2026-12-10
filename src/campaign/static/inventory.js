@@ -305,7 +305,7 @@ export class InventoryView {
       h("div.hp-buttons.second",
         x.can_edit && h("button", { onclick: () => after(dialog, () => this.editSheet(i)) }, "Edit"),
         this.data.can_define && !(i.item && !i.item.id) && h("button", { onclick: () => after(dialog, () => this.defineSheet(i)) },
-          i.item?.defined || i.item?.secret ? "What it does…" : "Make it do something…")));
+          "Bonuses & attunement…")));
     api("GET", `${this.base}/items/${i.id}/about`).then(
       (a) => about.replaceChildren(...this.aboutParts(a, i, () => dialog.close())),
       () => about.replaceChildren());
@@ -399,7 +399,9 @@ export class InventoryView {
     const value = h("input", { type: "number", min: 0, step: "any", value: draft.value_gp || "", placeholder: "gp each",
       "aria-label": "Worth, in gold pieces each", onchange: (e) => (draft.value_gp = Math.max(0, Number(e.target.value) || 0)) });
     const dialog = bottomSheet(`What ${i.name} does`,
-      h("p.muted.small", "This is what the item is in the world, shared by every one the party has: change it here and it changes for all of them."),
+      h("p.muted.small", "For an item with magic or other effects: what it adds to the sheet of whoever has it equipped (AC, saves,"
+        + " attacks…), whether it needs attunement, and what it's worth. It's kept once for the item, so every one the party"
+        + " has follows it."),
       h("label.field", h("span", "It is"), name),
       h("span.muted.small", "While equipped it adds"),
       rows,

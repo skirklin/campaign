@@ -303,9 +303,9 @@ localhost without it, unless you pass `--no-auth`. With sign-in on:
   world item whose definition says what it adds while equipped, whether it
   needs attunement and what one is worth. It's kept once, so every copy
   reads it: fix the Cloak of Protection and every cloak follows, and the
-  sheets of whoever has one equipped count it. ✦ marks those items; **What
-  it does…** edits the definition (editor access, as for the rest of the
-  world). It's a world fact, so the DM can mark it **secret**: the party
+  sheets of whoever has one equipped count it. ✦ marks those items;
+  **Bonuses & attunement…** edits the definition (editor access, as for
+  the rest of the world). It's a world fact, so the DM can mark it **secret**: the party
   sees "Xiphos sword of magical" and nothing of what it does, and their
   sheets don't count it, until the DM marks it known. Mundane loot is just a
   name, how many, notes and what each is worth. Session ingests and chat
