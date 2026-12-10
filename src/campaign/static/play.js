@@ -418,12 +418,32 @@ export class PlayView extends SheetView {
         return block(lvl === 0 ? "Cantrips" : `Level ${lvl}`, [
           slot && this.pips(slot),
           spells.length === 0 && h("p.empty", "None prepared."),
-          spells.map((sp) => h("details.play-spell", { className: `play-spell${sp.prepared ? "" : " unprepared"}` },
-            h("summary", h("span", sp.name || "Unnamed spell"), !sp.prepared && h("small.muted", "not prepared")),
-            sp.notes ? h("p", sp.notes) : h("p.muted", "No notes. Add them in Edit."))),
+          spells.map((sp) => this.spell(sp)),
         ], slot && h("span.muted.small", `${slot.max - slot.used}/${slot.max} slots`));
       }),
     ];
+  }
+
+  // A spell, opened to what it does: how it's cast, the book's words, the player's notes, and the
+  // uses it spends when it doesn't take a slot.
+  spell(sp) {
+    const uses = sp.spends && this.sheet.resources.find((r) => r.name.toLowerCase() === sp.spends.toLowerCase());
+    const tags = [sp.concentration && "C", sp.ritual && "R"].filter(Boolean);
+    const facts = [
+      ["Casting time", sp.casting_time], ["Range", sp.range], ["Components", sp.components],
+      ["Duration", sp.duration && (sp.concentration ? `Concentration, up to ${sp.duration}` : sp.duration)],
+    ].filter(([, v]) => v);
+    const kind = [sp.school, sp.ritual && "ritual", sp.source && `from ${sp.source}`].filter(Boolean).join(" · ");
+    return h("details.play-spell", { className: `play-spell${sp.prepared ? "" : " unprepared"}` },
+      h("summary",
+        h("span", sp.name || "Unnamed spell", tags.length > 0 && h("small.spell-tags", { title: "Concentration / Ritual" }, ` ${tags.join(" ")}`)),
+        !sp.prepared ? h("small.muted", "not prepared") : uses ? h("small.muted", `${uses.max - uses.used}/${uses.max}`) : null),
+      kind && h("p.muted.small", kind),
+      facts.length > 0 && h("dl.spell-facts", facts.map(([k, v]) => [h("dt", k), h("dd", v)])),
+      uses && h("div.spell-uses", h("span.muted.small", `${uses.name}${uses.recharge ? ` · ${uses.recharge}` : ""}`), this.pips(uses)),
+      sp.description && h("p.spell-text", sp.description),
+      sp.notes && h("p.spell-notes", sp.notes),
+      !sp.description && !sp.notes && h("p.muted", "Nothing written about it yet. Add it in Edit."));
   }
 
   gear() {

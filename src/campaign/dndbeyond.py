@@ -21,12 +21,14 @@ from __future__ import annotations
 
 import json
 import re
+from html.parser import HTMLParser
 import urllib.error
 import urllib.request
 from typing import Any
 
 from .charsheet import (
-    ABILITIES, SKILLS, ArmorClass, Attack, Bonus, CharacterFile, ClassLevel, Damage, HitPoints, Item, Spell,
+    ABILITIES, SKILLS, ArmorClass, Attack, Bonus, CharacterFile, ClassLevel, Damage, HitPoints, Item, Resource,
+    Spell,
 )
 
 SERVICE = "https://character-service.dndbeyond.com/character/v5/character/{id}"
@@ -36,6 +38,16 @@ ABILITY_BY_NAME = {"strength": "str", "dexterity": "dex", "constitution": "con",
 ALIGNMENTS = {1: "LG", 2: "NG", 3: "CG", 4: "LN", 5: "N", 6: "CN", 7: "LE", 8: "NE", 9: "CE"}
 SOURCES = ("race", "class", "background", "feat", "condition", "item")  # data.modifiers' groups
 ARMOR_LIGHT, ARMOR_MEDIUM, ARMOR_HEAVY, ARMOR_SHIELD = 1, 2, 3, 4
+RESETS = {1: "short rest", 2: "long rest", 3: "dawn"}  # a limited use's resetType
+ACTIVATIONS = {1: "action", 3: "bonus action", 4: "reaction", 6: "minute", 7: "hour"}
+COMPONENTS = {1: "V", 2: "S", 3: "M"}
+# Spell slots by spellcaster level, for a character with more than one spellcasting class.
+MULTICLASS_SLOTS = [
+    [], [2], [3], [4, 2], [4, 3], [4, 3, 2], [4, 3, 3], [4, 3, 3, 1], [4, 3, 3, 2], [4, 3, 3, 3, 1],
+    [4, 3, 3, 3, 2], [4, 3, 3, 3, 2, 1], [4, 3, 3, 3, 2, 1], [4, 3, 3, 3, 2, 1, 1], [4, 3, 3, 3, 2, 1, 1],
+    [4, 3, 3, 3, 2, 1, 1, 1], [4, 3, 3, 3, 2, 1, 1, 1], [4, 3, 3, 3, 2, 1, 1, 1, 1], [4, 3, 3, 3, 3, 1, 1, 1, 1],
+    [4, 3, 3, 3, 3, 2, 1, 1, 1], [4, 3, 3, 3, 3, 2, 2, 1, 1],
+]
 
 
 class DndBeyondError(Exception):
@@ -227,18 +239,10 @@ def to_file(data: dict[str, Any]) -> tuple[CharacterFile, list[str]]:
         if (sid := (c.get("definition") or {}).get("spellCastingAbilityId")) and ABILITY_BY_ID.get(sid):
             spell_ability = ABILITY_BY_ID[sid]
             break
-    spells = []
-    for group in _list(data.get("classSpells")):
-        for sp in _list(group.get("spells")):
-            d = sp.get("definition") or {}
-            if d.get("name"):
-                spells.append(Spell(name=d["name"], level=min(9, max(0, _num(d.get("level")))),
-                                    prepared=bool(sp.get("prepared") or sp.get("alwaysPrepared") or not d.get("level"))))
-    for group in (data.get("spells") or {}).values():
-        for sp in _list(group):
-            d = sp.get("definition") or {}
-            if d.get("name"):
-                spells.append(Spell(name=d["name"], level=min(9, max(0, _num(d.get("level")))), notes="innate"))
+    resources: list[Resource] = []
+    spells = _spells(data, classes, resources, scores, level)
+    resources[:0] = _slots(data, classes) + _hit_dice(classes)
+    resources += [r for r in _limited_uses(data, scores, level) if r.name not in {x.name for x in resources}]
 
     features = []
     for c in classes:
@@ -276,7 +280,7 @@ def to_file(data: dict[str, Any]) -> tuple[CharacterFile, list[str]]:
         ac=ac, speed=speed,
         hp=HitPoints(base=max(0, hp_base), current=0, temp=_num(data.get("temporaryHitPoints"))),
         attacks=attacks, bonuses=bonuses,
-        spellcasting_ability=spell_ability, spells=spells,
+        resources=resources, spellcasting_ability=spell_ability, spells=spells,
         inventory=inventory,
         currency={c: max(0, _num(coins.get(c))) for c in ("cp", "sp", "ep", "gp", "pp")},
         features=features, proficiencies=list(dict.fromkeys(profs)),
@@ -287,9 +291,226 @@ def to_file(data: dict[str, Any]) -> tuple[CharacterFile, list[str]]:
     ).worn()
     # Current HP is what's left of the maximum the sheet works out.
     file.hp = file.hp.model_copy(update={"current": max(0, file.hp_max - _num(data.get("removedHitPoints")))})
-    if any(_list(c.get("classFeatures")) and _num(c.get("level")) for c in classes):
-        leftover.append("limited uses (Rage, Channel Divinity, spell slots) aren't read from D&D Beyond: add them as resources")
     return file, list(dict.fromkeys(leftover))
+
+
+# -- spells and what they use up --------------------------------------------------------
+
+class _Text(HTMLParser):
+    """D&D Beyond's HTML (a spell's description) as plain text: paragraphs, list items, table rows."""
+
+    BREAKS = {"p": "\n\n", "div": "\n\n", "br": "\n", "tr": "\n", "h1": "\n\n", "h2": "\n\n", "h3": "\n\n",
+              "h4": "\n\n", "h5": "\n\n", "h6": "\n\n", "ul": "\n", "ol": "\n", "table": "\n\n"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.out: list[str] = []
+        self.cells = 0
+
+    def handle_starttag(self, tag: str, attrs: Any) -> None:
+        if tag == "li":
+            self.out.append("\n- ")
+        elif tag in ("td", "th"):
+            self.out.append(" | " if self.cells else "")
+            self.cells += 1
+        elif tag == "tr":
+            self.cells = 0
+        elif tag in self.BREAKS:
+            self.out.append(self.BREAKS[tag])
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self.BREAKS and tag != "br":
+            self.out.append(self.BREAKS[tag])
+
+    def handle_data(self, data: str) -> None:
+        self.out.append(re.sub(r"\s+", " ", data))
+
+
+def text(html: Any) -> str:
+    """Plain text from D&D Beyond's HTML."""
+    if not isinstance(html, str) or not html.strip():
+        return ""
+    parser = _Text()
+    parser.feed(html)
+    parser.close()
+    lines = [line.strip() for line in "".join(parser.out).split("\n")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def _plural(n: int, unit: str) -> str:
+    unit = unit.lower()
+    return f"{n} {unit}" if n == 1 else f"{n} {unit}s"
+
+
+def _spell(sp: dict[str, Any], prepared: bool, source: str = "", spends: str = "") -> Spell | None:
+    """One of D&D Beyond's spells as the sheet's, with what it does."""
+    d = sp.get("definition") or {}
+    if not d.get("name"):
+        return None
+    act = d.get("activation") or sp.get("activation") or {}
+    kind, n = ACTIVATIONS.get(_num(act.get("activationType"))), _num(act.get("activationTime"), 1)
+    casting = (f"{n} {kind}" if kind in ("action", "bonus action", "reaction") else _plural(n, kind) if kind
+               else "special")
+    if d.get("castingTimeDescription"):
+        casting += f", {d['castingTimeDescription'].strip()}"
+    rng = d.get("range") or {}
+    origin, distance = rng.get("origin") or "", _num(rng.get("rangeValue"))
+    where = f"{distance} feet" if origin == "Ranged" and distance else origin
+    if rng.get("aoeType") and rng.get("aoeValue"):
+        where += f" ({rng['aoeValue']}-foot {str(rng['aoeType']).lower()})"
+    dur = d.get("duration") or {}
+    if dur.get("durationType") in ("Time", "Concentration") and dur.get("durationUnit"):
+        lasts = _plural(_num(dur.get("durationInterval"), 1), dur["durationUnit"])
+    else:
+        lasts = str(dur.get("durationType") or "")
+    parts = [COMPONENTS[c] for c in _list(d.get("components")) if c in COMPONENTS]
+    if "M" in parts and (material := str(d.get("componentsDescription") or "").strip()):
+        parts[parts.index("M")] = f"M ({material})"
+    return Spell(name=d["name"].strip(), level=min(9, max(0, _num(d.get("level")))), prepared=prepared,
+                 source=source, spends=spends, school=str(d.get("school") or ""), casting_time=casting,
+                 range=where, components=", ".join(parts), duration=lasts,
+                 concentration=bool(d.get("concentration")), ritual=bool(d.get("ritual")),
+                 description=text(d.get("description")))
+
+
+def _knows_spells(c: dict[str, Any]) -> bool:
+    """Whether a class knows its spells rather than preparing them (bard, sorcerer, warlock): then D&D Beyond
+    leaves every spell unprepared, but every one is ready to cast."""
+    for d in (c.get("definition"), c.get("subclassDefinition")):
+        rules = (d or {}).get("spellRules") or {}
+        if any(_num(n) for n in _list(rules.get("levelPreparedSpellMaxes"))):
+            return False
+        if any(_num(n) for n in _list(rules.get("levelSpellKnownMaxes"))):
+            return True
+    return False
+
+
+def _uses(lu: Any, scores: dict[str, int], level: int) -> int:
+    """How many times a limited use can be used: its count, plus an ability modifier or proficiency bonus."""
+    if not isinstance(lu, dict):
+        return 0
+    uses = _num(lu.get("maxUses"))
+    if ABILITY_BY_ID.get(_num(lu.get("statModifierUsesId"))):
+        uses += (scores[ABILITY_BY_ID[_num(lu["statModifierUsesId"])]] - 10) // 2
+    if lu.get("useProficiencyBonus"):
+        uses += 2 + (level - 1) // 4
+    return max(0, uses)
+
+
+def _sources(data: dict[str, Any]) -> dict[Any, str]:
+    """What gives a granted spell or a limited use, by the id D&D Beyond calls its componentId."""
+    names: dict[Any, str] = {}
+
+    def add(things: Any) -> None:
+        for t in _list(things):
+            d = (t or {}).get("definition") or {}
+            if d.get("name"):
+                names.setdefault(d.get("id"), d["name"])
+                names.setdefault((t or {}).get("id"), d["name"])
+
+    race = data.get("race") or {}
+    add(race.get("racialTraits"))
+    for c in _list(data.get("classes")):
+        add((c or {}).get("classFeatures"))
+    for group in (data.get("options") or {}).values():
+        add(group)
+    add(data.get("feats"))
+    add(data.get("inventory"))
+    return names
+
+
+def _spells(data: dict[str, Any], classes: list[dict[str, Any]], resources: list[Resource],
+            scores: dict[str, int], level: int) -> list[Spell]:
+    """Their spells: from their classes' spellcasting, then those granted by their species, features, feats and
+    items. A granted spell with limited uses spends a resource of its own, added to `resources`."""
+    spells: list[Spell] = []
+    knows = {c.get("id"): _knows_spells(c) for c in classes}
+    for group in _list(data.get("classSpells")):
+        always = knows.get(group.get("characterClassId"), False)
+        for sp in _list(group.get("spells")):
+            d = sp.get("definition") or {}
+            ready = always or not d.get("level") or bool(sp.get("prepared") or sp.get("alwaysPrepared"))
+            if (spell := _spell(sp, ready)):
+                spells.append(spell)
+    names = _sources(data)
+    race = data.get("race") or {}
+    fallback = {"race": str(race.get("baseName") or race.get("fullName") or "Species"),
+                "background": str(((data.get("background") or {}).get("definition") or {}).get("name") or "Background"),
+                "class": "Class feature", "feat": "Feat", "item": "Item"}
+    for group, granted in (data.get("spells") or {}).items():
+        for sp in _list(granted):
+            lu = sp.get("limitedUse")
+            name = ((sp.get("definition") or {}).get("name") or "").strip()
+            uses = _uses(lu, scores, level)
+            if uses and name:
+                resources.append(Resource(name=name, max=uses, used=min(uses, _num(lu.get("numberUsed"))),
+                                          recharge=RESETS.get(_num(lu.get("resetType")), "")))
+            source = names.get(sp.get("componentId")) or fallback.get(group, str(group).title())
+            if (spell := _spell(sp, True, source=source, spends=name if uses else "")):
+                spells.append(spell)
+    return spells
+
+
+def _ordinal(n: int) -> str:
+    return f"{n}{'st' if n == 1 else 'nd' if n == 2 else 'rd' if n == 3 else 'th'}"
+
+
+def _slots(data: dict[str, Any], classes: list[dict[str, Any]]) -> list[Resource]:
+    """Spell slots by level, and a warlock's pact slots, with what's been spent."""
+    casters, pact = [], None
+    for c in classes:
+        rules = ((c.get("definition") or {}).get("spellRules") or (c.get("subclassDefinition") or {}).get("spellRules")
+                 or {})
+        table = _list(rules.get("levelSpellSlots"))
+        lvl = _num(c.get("level"))
+        if not any(any(_num(n) for n in _list(row)) for row in table):
+            continue
+        if (c.get("definition") or {}).get("name") == "Warlock":
+            row = _list(table[lvl]) if lvl < len(table) else []
+            pact = next(((i + 1, _num(n)) for i, n in enumerate(row) if _num(n)), None)
+        else:
+            casters.append((c, rules, table, lvl))
+    counts: list[int] = []
+    if len(casters) == 1:
+        _, _, table, lvl = casters[0]
+        counts = [_num(n) for n in _list(table[lvl])] if lvl < len(table) else []
+    elif casters:
+        caster_level = 0
+        for _, rules, _, lvl in casters:
+            divisor = max(1, _num(rules.get("multiClassSpellSlotDivisor"), 1))
+            caster_level += -(-lvl // divisor) if _num(rules.get("multiClassSpellSlotRounding")) == 2 else lvl // divisor
+        counts = MULTICLASS_SLOTS[min(20, caster_level)]
+    used = {_num(s.get("level")): _num(s.get("used")) for s in _list(data.get("spellSlots")) if isinstance(s, dict)}
+    out = [Resource(name=f"Spell slots ({_ordinal(i + 1)})", max=n, used=min(n, used.get(i + 1, 0)), recharge="long rest")
+           for i, n in enumerate(counts) if n]
+    if pact:
+        spent = sum(_num(s.get("used")) for s in _list(data.get("pactMagic")) if isinstance(s, dict))
+        out.append(Resource(name=f"Pact slots ({_ordinal(pact[0])})", max=pact[1], used=min(pact[1], spent),
+                            recharge="short rest"))
+    return out
+
+
+def _hit_dice(classes: list[dict[str, Any]]) -> list[Resource]:
+    out = []
+    for c in classes:
+        die, lvl = _num((c.get("definition") or {}).get("hitDice")), _num(c.get("level"))
+        if die and lvl:
+            out.append(Resource(name=f"Hit Dice (d{die})", max=lvl, used=min(lvl, _num(c.get("hitDiceUsed"))),
+                                recharge="long rest"))
+    return out
+
+
+def _limited_uses(data: dict[str, Any], scores: dict[str, int], level: int) -> list[Resource]:
+    """What their features let them do a number of times a rest: Rage, Sorcery Points, Channel Divinity."""
+    out: dict[str, Resource] = {}
+    for group in (data.get("actions") or {}).values():
+        for a in _list(group):
+            lu = (a or {}).get("limitedUse")
+            name = str((a or {}).get("name") or "").strip()
+            if name and name not in out and (uses := _uses(lu, scores, level)):
+                out[name] = Resource(name=name, max=uses, used=min(uses, _num(lu.get("numberUsed"))),
+                                     recharge=RESETS.get(_num(lu.get("resetType")), ""))
+    return list(out.values())
 
 
 def _attack(d: dict[str, Any], mods: list[dict[str, Any]]) -> Attack:

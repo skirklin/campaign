@@ -46,7 +46,9 @@ says into the output fields.
 - Classes: one entry per class with its level, e.g. Fighter 3 / Rogue 2.
 - Resources are anything with uses: spell slots by level ("Spell slots
   (1st)"), hit dice, ki, rage, channel divinity, charges.
-- Spells: name and level (cantrips are level 0); prepared if marked.
+- Spells: name and level (cantrips are level 0); prepared if marked; casting time, range,
+  components, duration, concentration and ritual where the sheet shows them, and what the
+  spell does only if the sheet writes it out.
 - Features and traits: one entry each, "Name: what it does" in a few
   words, e.g. "Rage: +2 melee damage, resist B/P/S, 3/long rest".
 - Only real things become entries: a checkbox, a tally mark or a scribble

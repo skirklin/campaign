@@ -174,6 +174,7 @@ export class SheetView {
     this.reasons = new Set();
     this.queue = Promise.resolve();
     this.sections = {};
+    this.openSpells = new Set();  // spells whose details are open, by the spell itself
     this.scheduleSave = debounce(() => this.flush(), 600);
     this.el = this.render();
     this.updateDerived();
@@ -879,6 +880,7 @@ export class SheetView {
         level = s.level;
         out.push(h("h3", level === 0 ? "Cantrips" : `Level ${level}`));
       }
+      const open = this.openSpells.has(s);
       out.push(h("div.row.spell",
         h("input", { type: "checkbox", checked: s.prepared, title: "Prepared", "aria-label": `${s.name} prepared`,
           onchange: (e) => { s.prepared = e.target.checked; this.changed(`${s.name} prepared`); } }),
@@ -887,9 +889,13 @@ export class SheetView {
           "aria-label": "Spell level", value: String(s.level),
           onchange: (e) => { s.level = Number(e.target.value); this.changed("spell level"); this.refresh("spells"); },
         }, Array.from({ length: 10 }, (_, l) => h("option", { value: String(l) }, l === 0 ? "C" : l))),
+        h("button.icon", { title: open ? "Hide details" : "Details", "aria-expanded": String(open),
+          "aria-label": `${s.name} details`,
+          onclick: () => { open ? this.openSpells.delete(s) : this.openSpells.add(s); this.refresh("spells"); } }, open ? "▴" : "▾"),
         h("button.icon", { title: "Remove", "aria-label": `Remove ${s.name}`,
           onclick: () => { items.splice(i, 1); this.changed("removed spell"); this.refresh("spells"); } }, "×"),
       ));
+      if (open) out.push(this.spellDetails(i));
     }
     out.push(h("button.add", {
       onclick: () => {
@@ -901,6 +907,19 @@ export class SheetView {
       },
     }, "+ Add spell"));
     return out;
+  }
+
+  // What a spell is and does, opened under its row.
+  spellDetails(i) {
+    const f = (key, label, opts = {}) => this.field(`spells.${i}.${key}`, { label, reason: "spell", ...opts });
+    return h("div.spell-details",
+      h("div.spell-detail-grid",
+        f("school", "School"), f("casting_time", "Casting time"), f("range", "Range"),
+        f("components", "Components"), f("duration", "Duration"), f("source", "From", { placeholder: "their class" }),
+        f("spends", "Spends", { placeholder: "a slot" }),
+        h("div.spell-flags", f("concentration", "Concentration", { type: "checkbox" }), f("ritual", "Ritual", { type: "checkbox" }))),
+      f("description", "What it does", { type: "textarea", rows: 5 }),
+      f("notes", "Notes", { type: "textarea", rows: 2 }));
   }
 
   async exportJson() {

@@ -28,7 +28,7 @@
     "classes": [{
       "level": 5,
       "isStartingClass": true,
-      "definition": {"name": "Fighter", "spellCastingAbilityId": null},
+      "definition": {"name": "Fighter", "hitDice": 10, "spellCastingAbilityId": null},
       "subclassDefinition": {"name": "Champion"},
       "classFeatures": [
         {"definition": {"name": "Fighting Style", "requiredLevel": 1}},

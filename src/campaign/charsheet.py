@@ -270,10 +270,22 @@ class Resource(Model):
 
 
 class Spell(Model):
+    """A spell they can cast, and what it does."""
+
     name: str
     level: int = Field(ge=0, le=9)
-    prepared: bool = True
-    notes: str = ""
+    prepared: bool = True  # ready to cast; always, for a caster who knows their spells (bard, sorcerer, warlock)
+    source: str = ""  # where it comes from, when not their class's spellcasting: "Siren", "Magic Initiate"
+    spends: str = ""  # a resource's name: casting it spends a use of that rather than a slot (1/long rest)
+    school: str = ""
+    casting_time: str = ""  # "1 action", "1 reaction, which you take when you are hit"
+    range: str = ""  # "120 feet", "Self (15-foot cone)"
+    components: str = ""  # "V, S, M (a pinch of sand)"
+    duration: str = ""  # "1 minute"; concentration is its own flag
+    concentration: bool = False
+    ritual: bool = False
+    description: str = ""  # what it does, as the book words it
+    notes: str = ""  # the player's own
 
 
 class CharacterSheet(Model):
@@ -642,7 +654,9 @@ def render(sheet: CharacterSheet, inventory: list[Item] = (), currency: dict[str
             lines.append(f"Spell DC {d['spell_save_dc']['total']}  Spell attack {sign(d['spell_attack']['total'])}")
         by_level: dict[int, list[str]] = {}
         for s in sheet.spells:
-            by_level.setdefault(s.level, []).append(s.name + ("" if s.prepared else " (unprepared)"))
+            tags = [t for t in ("C" if s.concentration else "", "R" if s.ritual else "", s.source,
+                                "" if s.prepared else "unprepared") if t]
+            by_level.setdefault(s.level, []).append(s.name + (f" ({', '.join(tags)})" if tags else ""))
         for lvl in sorted(by_level):
             lines.append(f"  {'Cantrips' if lvl == 0 else f'Level {lvl}'}: {', '.join(by_level[lvl])}")
     if inventory:
