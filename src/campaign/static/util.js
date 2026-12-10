@@ -64,6 +64,14 @@ export function toast(msg, isError = false, action = null) {
   toastTimer = setTimeout(() => (el.className = ""), isError ? 6000 : action ? 5000 : 2500);
 }
 
+// A button waiting on the server: not to be pressed again, and showing it's busy. A button that's
+// only disabled (someone else's sheet) isn't busy, and doesn't look it.
+export function busy(button, on) {
+  button.disabled = on;
+  if (on) button.setAttribute("aria-busy", "true");
+  else button.removeAttribute("aria-busy");
+}
+
 export const sign = (n) => (n >= 0 ? `+${n}` : `${n}`);
 
 // Sessions as people say them, the same everywhere: a recap (a stretch of play written up

@@ -3,7 +3,7 @@
 // holds it on this device; this page says which campaign and session it is and
 // starts the ingest, the same job "Add session notes" runs.
 
-import { api, h, toast, canEdit } from "./util.js";
+import { api, h, toast, canEdit, busy } from "./util.js";
 import { sessionChoice } from "./campaigns.js";
 
 const SHARE_CACHE = "campaign-share";
@@ -65,12 +65,14 @@ export async function shareView() {
 
   // The campaign's sessions, to add to one or start the next, for whichever campaign is picked.
   const loadSessions = async () => {
-    submit.disabled = true;
+    busy(submit, true);
     try {
       const data = await api("GET", `/api/campaigns/${campaign.value}/sessions`);
       which.update(data.sessions, data.next);
-      submit.disabled = false;
+      busy(submit, false);
     } catch (err) {
+      busy(submit, false);
+      submit.disabled = true;  // nowhere to add it until a campaign's sessions load
       toast(err.message, true);
     }
   };
@@ -90,7 +92,7 @@ export async function shareView() {
         const fd = new FormData();
         fd.append("file", new Blob([text.value], { type: "text/plain" }), name);
         which.append(fd);
-        submit.disabled = true;
+        busy(submit, true);
         try {
           const r = await api("POST", `/api/campaigns/${slug}/ingest`, fd);
           await forgetShare();
@@ -98,7 +100,7 @@ export async function shareView() {
           toast(`Reading ${name} for session ${r.session}`);
           location.hash = `#/campaigns/${slug}/ingest`;
         } catch (err) {
-          submit.disabled = false;
+          busy(submit, false);
           toast(err.message, true);
         }
       },

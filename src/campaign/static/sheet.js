@@ -10,7 +10,7 @@
 // That's Edit mode. Play mode (play.js) is the same sheet laid out for the
 // table; the sheet opens in whichever this device used last.
 
-import { api, h, toast, sign, getPath, setPath, debounce, installBanner, sessionNames } from "./util.js";
+import { api, h, toast, sign, getPath, setPath, debounce, installBanner, sessionNames, busy } from "./util.js";
 import { InventoryView } from "./inventory.js";
 
 export const ABILITIES = ["str", "dex", "con", "int", "wis", "cha"];
@@ -1061,7 +1061,7 @@ function readFromDndBeyond(data) {
   return h("div.play-block.ddb",
     h("div.block-head", h("h2", "From D&D Beyond"),
       h("span.muted.small", "its numbers here, kept up to date by hand")),
-    id ? h("button.primary", { onclick: (e) => { e.target.disabled = true; readDndBeyond(data, {}).finally(() => (e.target.disabled = false)); } },
+    id ? h("button.primary", { onclick: (e) => { const b = e.currentTarget; busy(b, true); readDndBeyond(data, {}).finally(() => busy(b, false)); } },
       "Read their sheet from D&D Beyond")
       : h("p.small.muted", "Put their D&D Beyond link above to read their sheet from there."),
     id && pasteBox(data));
@@ -1087,7 +1087,7 @@ function mirrorPanel(data) {
       h("strong", "From D&D Beyond"), when && ` · read ${when}`, ". Its numbers are D&D Beyond's: changes here are replaced when it's read again. ",
       data.sheet_url && h("a", { href: data.sheet_url, target: "_blank", rel: "noopener" }, "Open on D&D Beyond ↗")),
     editable && h("div.actions",
-      h("button", { onclick: (e) => { e.target.disabled = true; readDndBeyond(data, {}).finally(() => (e.target.disabled = false)); } }, "Read it again"),
+      h("button", { onclick: (e) => { const b = e.currentTarget; busy(b, true); readDndBeyond(data, {}).finally(() => busy(b, false)); } }, "Read it again"),
       h("button", { onclick: async () => {
         if (!confirm("Keep this sheet here from now on? It stops being read from D&D Beyond, and edits here are the sheet.")) return;
         await api("DELETE", `/api/characters/${data.id}/dndbeyond`);
