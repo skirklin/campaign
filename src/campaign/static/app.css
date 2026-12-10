@@ -778,6 +778,9 @@ button, a, summary { touch-action: manipulation; }
 .play-spell:last-child { border-bottom: 0; }
 .play-spell summary { display: flex; justify-content: space-between; align-items: center; gap: .5rem; min-height: 2.6rem; cursor: pointer; list-style: none; }
 .play-spell summary::-webkit-details-marker { display: none; }
+.play-spell summary > small { margin-left: auto; }
+.play-spell summary::after { content: "▸"; color: var(--muted); margin-left: .25rem; transition: transform .15s; }
+.play-spell[open] summary::after { transform: rotate(90deg); }
 .play-spell.unprepared summary > span { color: var(--muted); }
 .play-spell p { margin: 0 0 .5rem; font-size: .92rem; white-space: pre-wrap; }
 .play-spell .spell-tags { color: var(--muted); font-weight: 600; letter-spacing: .05em; }

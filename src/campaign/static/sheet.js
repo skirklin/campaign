@@ -225,10 +225,12 @@ export class SheetView {
   }
 
   // Someone else's sheet: readable, not editable. Export still works.
-  lock() {
-    this.el.classList.add("read-only");
-    this.status.textContent = "Read only";
-    for (const el of this.el.querySelectorAll("input, select, textarea, button")) {
+  lock(root = this.el) {
+    if (root === this.el) {
+      this.el.classList.add("read-only");
+      this.status.textContent = "Read only";
+    }
+    for (const el of root.querySelectorAll("input, select, textarea, button")) {
       if (!el.classList.contains("keep-enabled")) el.disabled = true;
     }
   }
@@ -397,6 +399,7 @@ export class SheetView {
     const s = this.sections[key];
     if (!s) return;
     s.body.replaceChildren(...[s.build()].flat());
+    if (!this.canEdit) this.lock(s.body);
     this.updateDerived();
   }
 
@@ -889,7 +892,7 @@ export class SheetView {
           "aria-label": "Spell level", value: String(s.level),
           onchange: (e) => { s.level = Number(e.target.value); this.changed("spell level"); this.refresh("spells"); },
         }, Array.from({ length: 10 }, (_, l) => h("option", { value: String(l) }, l === 0 ? "C" : l))),
-        h("button.icon", { title: open ? "Hide details" : "Details", "aria-expanded": String(open),
+        h("button.icon.keep-enabled", { title: open ? "Hide details" : "Details", "aria-expanded": String(open),
           "aria-label": `${s.name} details`,
           onclick: () => { open ? this.openSpells.delete(s) : this.openSpells.add(s); this.refresh("spells"); } }, open ? "▴" : "▾"),
         h("button.icon", { title: "Remove", "aria-label": `Remove ${s.name}`,
