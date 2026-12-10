@@ -15,9 +15,10 @@ from pydantic import ValidationError
 
 from . import dndbeyond, encounters, tables
 from . import rules as srd
-from .charsheet import Bonus, CharacterFile, CharacterSheet, ItemMechanics, merge_patch
+from .charsheet import Bonus, CharacterFile, FullSheet, ItemMechanics, SpellInfo, merge_patch
 from .db import Campaign, Store
 from .inventory import Inventory, InventoryError
+from .spells import Catalog, SpellError, casting
 from .world import TREASURE, World
 
 
@@ -310,7 +311,9 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         Sending" (the spell, and the scroll's save DC and attack bonus), "+1
         Arrows", "Ring of Resistance (Fire)", "a fine dagger". Falls back to a
         search of the rules text ("fire resistance"). The book a campaign is built
-        on can change a thing, so where it says otherwise, the book wins.
+        on can change a thing, so where it says otherwise, the book wins. For
+        what a spell is in this campaign (its own spells, and its wording of the
+        SRD's), use spells.
 
         Args:
             name: The thing's name, or words to search the rules for.
@@ -320,6 +323,46 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
             return f"The SRD has nothing called {name!r}. Try lookup or search_reference for the book's own items."
         return "\n\n".join(f"## {r['name']}\n*{r['subtitle']}*\n" + (f"\n{r['note']}\n" if r.get("note") else "")
                             + f"\n{r['text']}" for r in found) + f"\n\n({srd.LICENSE})"
+
+    catalog = Catalog(store, campaign.id)
+
+    def spells(name: str = "", list_of: str = "", level: int | None = None) -> str:
+        """The campaign's spell catalog: the SRD's spells and the campaign's own (other books, homebrew).
+
+        With the name of a spell, what it is and does in full. Otherwise the
+        spells whose name (then text) has those words, on a class's list
+        ("Wizard") and of a level (0 for cantrips) if given, in brief: for
+        choosing spells at a level up, check get_character's spellcasting for
+        the highest level and how many.
+
+        Args:
+            name: A spell's name, or words to look for.
+            list_of: A class whose spell list to look in.
+            level: Only spells of this level.
+        """
+        if name and (entry := catalog.entry(name)) and not list_of and level is None:
+            return _json(entry)
+        found = catalog.search(name, list_of, level)
+        if not found:
+            return "No spell like that in the catalog." + (" Add it with define_spell." if writable else "")
+        return _json([{k: s[k] for k in ("name", "level", "school", "casting_time", "concentration", "ritual",
+                                          "classes", "origin")} for s in found])
+
+    def define_spell(spell: SpellInfo, replacing: str = "") -> str:
+        """Add a spell to the campaign's catalog (from another book, or homebrew), or change one: what
+        it is and does, as the book words it, and whose class lists have it. Changing an SRD spell gives
+        the campaign its own wording of it. Sheets name spells from the catalog.
+
+        Args:
+            spell: The spell: name, level (0 for a cantrip), school, casting_time, range, components,
+                duration, concentration, ritual, description, classes.
+            replacing: The name of the spell this changes, when renaming it.
+        """
+        try:
+            info = catalog.define(spell, ctx.user_id, replacing=replacing or (spell.name if catalog.get(spell.name) else None))
+        except SpellError as err:
+            return f"Not done: {err}"
+        return f"{info.name} is in the catalog ({catalog.origin(info.name)})."
 
     def encounter(title: str, creatures: list[encounters.Creature], party_size: int | None = None,
                   party_level: int | None = None) -> str:
@@ -893,6 +936,8 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
 
     def get_character(name: str) -> str:
         """Read a player character's sheet, including computed modifiers, saves, skills and spell DC.
+        Each spell says its level and how it's cast (what it does: spells); `spellcasting` says, for
+        each class that casts, the highest spell level it can learn and how many it knows or prepares.
 
         Args:
             name: Character name.
@@ -909,7 +954,14 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
                           "sheet_kept_elsewhere": found["sheet_url"] or "elsewhere (not in the app)"} | carried)
         source = {"sheet_from": f"D&D Beyond ({found['sheet_url']}), as read {found['synced_at']}"} \
             if found["sheet_source"] == "dndbeyond" else {}
-        return _json(source | {"sheet": found["sheet"], "derived": inv.sheet(found).derived()} | carried)
+        sheet = inv.sheet(found)
+        known = catalog.resolve(sheet)
+        spells = [sp.model_dump() | ({"level": i.level, "school": i.school, "casting_time": i.casting_time,
+                                      "range": i.range, "duration": i.duration, "concentration": i.concentration,
+                                      "ritual": i.ritual} if (i := known[sp.name]) else {})
+                  for sp in sheet.spells]
+        return _json(source | {"sheet": found["sheet"] | {"spells": spells}, "derived": sheet.derived(),
+                               "spellcasting": casting(sheet)} | carried)
 
     def update_character(name: str, patch: dict[str, Any], reason: str) -> str:
         """Change a character sheet with a JSON merge patch; creates the character if new.
@@ -918,6 +970,11 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         replaced whole, so read the sheet first and send the complete new
         list when changing spells, attacks or resources.
         Examples: {"hp": {"current": 17}}, {"conditions": ["poisoned"]}.
+        A spell on the sheet is {name, prepared, source, spends, notes}: the
+        name is the campaign's spell (see spells), the rest is theirs. For a
+        spell the catalog doesn't have, also give what it is (level, school,
+        casting_time, range, components, duration, concentration, ritual,
+        description) and it joins the catalog, or define_spell it first.
         What a character carries and their coin aren't on the sheet: they're
         in the party's inventory (add_items, change_item, give_item, sell_item, change_coin).
 
@@ -965,9 +1022,11 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
                     " use add_items, change_item, give_item, sell_item or change_coin.")
         updated = merge_patch(found["sheet"] if found else {"name": name}, patch)
         try:
-            sheet = CharacterSheet.model_validate(updated)
+            sheet = catalog.take(FullSheet.model_validate(updated), ctx.user_id)
         except ValidationError as err:
             return f"Rejected, sheet would be invalid: {err}"
+        except SpellError as err:
+            return f"Rejected: {err}"
         if found:
             store.update_character(found["id"], sheet.model_dump(), reason=reason)
         else:
@@ -1007,7 +1066,8 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
             file, leftover = dndbeyond.to_file(data)
         except dndbeyond.DndBeyondError as err:
             return f"Not done: {err}"
-        store.mirror_character(found["id"], file.sheet().model_dump(), url, json.dumps(data).encode(),
+        kept = catalog.take(file, ctx.user_id)
+        store.mirror_character(found["id"], kept.model_dump(), url, json.dumps(data).encode(),
                                "refreshed from D&D Beyond")
         inv = Inventory(store, campaign, ctx.user_id)
         holder = inv.character_holder(found["id"])
@@ -1054,7 +1114,9 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         "(half_level:rogue)d6". The name is the name only; other names
         go in nicknames. What they carry goes in inventory (an item that
         gives a bonus carries it: the shield's +2 AC) and their coin in
-        currency; both go into the party's inventory, held by them.
+        currency; both go into the party's inventory, held by them. Spells:
+        name, level and whether prepared; what a spell is and does joins the
+        campaign's catalog if it isn't there yet (the SRD's are).
 
         Args:
             sheet: The whole character sheet.
@@ -1062,7 +1124,11 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         """
         if _find_character(sheet.name):
             return f"{sheet.name} already exists in this campaign; use update_character to change the sheet."
-        character_id = store.create_character(sheet.sheet().model_dump(), campaign_id=campaign.id,
+        try:
+            kept = catalog.take(sheet, ctx.user_id)
+        except SpellError as err:
+            return f"Rejected: {err}"
+        character_id = store.create_character(kept.model_dump(), campaign_id=campaign.id,
                                               owner_id=ctx.user_id, reason=reason)
         inv = Inventory(store, campaign, ctx.user_id)
         inv.bring_in(inv.character_holder(character_id), sheet.inventory, sheet.currency,
@@ -1233,6 +1299,7 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         timeline,
         stat_block,
         rules,
+        spells,
         *([encounter] if campaign.role == "dm" else []),  # putting fights together is the DM's
         treasure,
         roll_table,
@@ -1247,7 +1314,7 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
     writers = [add_recap, move_session, edit_session, delete_session, record_fact, end_fact, retract_fact, edit_fact, party_learned, keep_from_party,
                add_journal_entry, move_journal_entry, delete_journal_entry, edit_journal_entry, set_alias, remove_alias, rename_entity,
                delete_entity, update_character, create_character, add_party_member, refresh_from_dndbeyond, add_items, change_item, give_item, sell_item, link_item, change_coin,
-               split_party_coin, define_item]
+               split_party_coin, define_item, define_spell]
     assert {f.__name__ for f in writers} == set(WRITE_TOOLS), "WRITE_TOOLS names the tools that change things"
     return readers + (writers if writable else [])
 
@@ -1258,5 +1325,5 @@ WRITE_TOOLS = (
     "keep_from_party", "add_journal_entry", "move_journal_entry", "delete_journal_entry", "edit_journal_entry", "set_alias", "remove_alias",
     "rename_entity", "delete_entity",
     "update_character", "create_character", "add_party_member", "refresh_from_dndbeyond", "add_items", "change_item",
-    "give_item", "sell_item", "link_item", "change_coin", "split_party_coin", "define_item",
+    "give_item", "sell_item", "link_item", "change_coin", "split_party_coin", "define_item", "define_spell",
 )

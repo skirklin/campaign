@@ -74,7 +74,7 @@ uv run campaign web            # http://127.0.0.1:8765
   It has ability scores with live modifiers, save and skill proficiency
   checkboxes, and HP with damage and heal buttons (damage comes off temp HP
   first). Resources like spell slots and hit dice are clickable pips. It
-  also covers attacks, spells by level, what they carry and their coin
+  also covers attacks, spells (below), what they carry and their coin
   (in the party's inventory, below), conditions,
   death saves, short and long rests, export to JSON, and a change history.
 - **Play view**: the same sheet laid out for a phone at the table, and what
@@ -333,6 +333,31 @@ localhost without it, unless you pass `--no-auth`. With sign-in on:
   finesse, light, thrown). Long text is cut short behind **Read it all**.
   The assistant has the same lookup as the `rules` tool, and the book
   wins where it says otherwise.
+- **Spells come from the campaign's spell catalog.** Every campaign has
+  the SRD's 319 spells (with the names the Player's Handbook gives some:
+  Tasha's Hideous Laughter is Hideous Laughter), and its own: spells from
+  other books and homebrew, added once for every sheet, or its own wording
+  of an SRD spell, which then stands for the SRD's there (`spells.py`, the
+  `spells` table). A sheet names its spells and keeps only what's the
+  character's about each: prepared, where it's from (a feat, an item),
+  what it spends, notes. So a spell reads the same on every sheet.
+
+  **Choose spells…** on a sheet, one per casting class, picks spells off
+  the class's list up to the highest level it can learn, saying how many
+  cantrips and spells it knows or prepares (by the SRD's class tables;
+  the Eldritch Knight and Arcane Trickster too): tick to add, untick to
+  take off, ▾ for what a spell does. A wizard's new spells go in their
+  spellbook, to prepare. **Any spell** is for one from elsewhere (a feat,
+  an item). **Not listed? Add a spell…** says what a spell the catalog
+  hasn't got is, for the whole campaign; anyone in the campaign can add
+  one, and editors (or whoever added it) can change it, rename it (the
+  sheets with it follow) or take it out again. A sheet read from D&D
+  Beyond, a scan or a JSON file brings the spells the campaign hasn't got
+  into its catalog, with what the source says of them; a character copied
+  to another campaign brings theirs. The assistant has the same catalog
+  (`spells`, `define_spell`). The SRD's spells are built into
+  `srd_rules.json` from [5e-database](https://github.com/5e-bits/5e-database),
+  which has the ones the SRD markdown is missing.
 - **Paper sheets can be scanned in.** On the Party tab, **From a scan or
   PDF…** takes a photo or PDF of a filled-in sheet; Claude reads it into a
   new character (`CAMPAIGN_SHEET_MODEL`, default `CAMPAIGN_MODEL`) and lists

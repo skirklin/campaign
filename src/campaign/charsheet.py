@@ -269,14 +269,15 @@ class Resource(Model):
     recharge: str = ""  # "long rest", "short rest", "dawn"
 
 
-class Spell(Model):
-    """A spell they can cast, and what it does."""
+class SpellInfo(Model):
+    """What a spell is and does, as the book words it: the same for everyone who casts it.
+
+    A campaign's spell catalog (spells.py) holds these: the SRD's, and the
+    campaign's own (other books, homebrew). A sheet names the spell; this says what it is.
+    """
 
     name: str
-    level: int = Field(ge=0, le=9)
-    prepared: bool = True  # ready to cast; always, for a caster who knows their spells (bard, sorcerer, warlock)
-    source: str = ""  # where it comes from, when not their class's spellcasting: "Siren", "Magic Initiate"
-    spends: str = ""  # a resource's name: casting it spends a use of that rather than a slot (1/long rest)
+    level: int = Field(ge=0, le=9)  # 0: a cantrip
     school: str = ""
     casting_time: str = ""  # "1 action", "1 reaction, which you take when you are hit"
     range: str = ""  # "120 feet", "Self (15-foot cone)"
@@ -284,8 +285,48 @@ class Spell(Model):
     duration: str = ""  # "1 minute"; concentration is its own flag
     concentration: bool = False
     ritual: bool = False
-    description: str = ""  # what it does, as the book words it
+    description: str = ""
+    classes: list[str] = []  # whose spell lists have it: "Wizard", "Cleric"
+
+
+class Spell(Model):
+    """A spell they can cast: the catalog's spell by name, and what's theirs about it."""
+
+    name: str
+    prepared: bool = True  # ready to cast; always, for a caster who knows their spells (bard, sorcerer, warlock)
+    source: str = ""  # where it comes from, when not their class's spellcasting: "Siren", "Magic Initiate"
+    spends: str = ""  # a resource's name: casting it spends a use of that rather than a slot (1/long rest)
     notes: str = ""  # the player's own
+
+
+class FileSpell(Spell):
+    """A spell as it's written in from outside (a file, a scan, D&D Beyond, the assistant): theirs, and
+    what it is. What it is counts only for a spell the campaign's catalog doesn't have yet, which it
+    then adds; a spell the catalog has is the catalog's."""
+
+    level: int | None = Field(default=None, ge=0, le=9)
+    school: str = ""
+    casting_time: str = ""
+    range: str = ""
+    components: str = ""
+    duration: str = ""
+    concentration: bool = False
+    ritual: bool = False
+    description: str = ""
+    classes: list[str] = []
+
+    def ref(self) -> Spell:
+        return Spell.model_validate(self.model_dump(include=set(Spell.model_fields)))
+
+    def info(self) -> SpellInfo | None:
+        """What it is, if this says (its level, at least)."""
+        if self.level is None:
+            return None
+        return SpellInfo.model_validate(self.model_dump(include=set(SpellInfo.model_fields)))
+
+    @classmethod
+    def of(cls, spell: Spell, info: SpellInfo | None) -> FileSpell:
+        return cls.model_validate((info.model_dump() if info else {}) | spell.model_dump())
 
 
 class CharacterSheet(Model):
@@ -547,18 +588,28 @@ def _damage_text(damage: list[dict[str, Any]]) -> str:
     return " ".join([text, *(f"({e})" for e in extra)]).strip()
 
 
-class CharacterFile(CharacterSheet):
+class FullSheet(CharacterSheet):
+    """A sheet as it's written in, its spells saying what they are where the catalog may not know them.
+    The catalog takes it apart (spells.Catalog.take): what's new to it, and the sheet that names them."""
+
+    spells: list[FileSpell] = []
+
+    def sheet(self) -> CharacterSheet:
+        """The sheet as it's kept: its spells by name. (Only once the catalog knows them: Catalog.take.)"""
+        data = self.model_dump(exclude={"inventory", "currency", "spells"})
+        return CharacterSheet.model_validate(data | {"spells": [s.ref().model_dump() for s in self.spells]})
+
+
+class CharacterFile(FullSheet):
     """A character as a file: the sheet plus what they carry, for exporting, importing and scans.
 
     Importing one puts its items in the party's inventory, held by the
-    character, and its coin in their purse.
+    character, and its coin in their purse; its spells the campaign doesn't
+    know join its catalog.
     """
 
     inventory: list[Item] = []
     currency: dict[str, int] = Field(default_factory=no_coins)
-
-    def sheet(self) -> CharacterSheet:
-        return CharacterSheet.model_validate(self.model_dump(exclude={"inventory", "currency"}))
 
     def gear(self) -> list[Gear]:
         """What this file says the character has equipped whose bonuses count."""
@@ -607,8 +658,10 @@ def merge_patch(target: Any, patch: Any) -> Any:
     return result
 
 
-def render(sheet: CharacterSheet, inventory: list[Item] = (), currency: dict[str, int] | None = None) -> str:
-    """Plain-text sheet for the terminal or for pasting into a chat, with what the character carries."""
+def render(sheet: CharacterSheet, inventory: list[Item] = (), currency: dict[str, int] | None = None,
+           spells: dict[str, SpellInfo | None] | None = None) -> str:
+    """Plain-text sheet for the terminal or for pasting into a chat, with what the character carries.
+    `spells`: what each of their spells is, by the name on the sheet (Catalog.resolve)."""
     d = sheet.derived()
 
     def sign(n: int) -> str:
@@ -654,11 +707,13 @@ def render(sheet: CharacterSheet, inventory: list[Item] = (), currency: dict[str
             lines.append(f"Spell DC {d['spell_save_dc']['total']}  Spell attack {sign(d['spell_attack']['total'])}")
         by_level: dict[int, list[str]] = {}
         for s in sheet.spells:
-            tags = [t for t in ("C" if s.concentration else "", "R" if s.ritual else "", s.source,
-                                "" if s.prepared else "unprepared") if t]
-            by_level.setdefault(s.level, []).append(s.name + (f" ({', '.join(tags)})" if tags else ""))
+            info = (spells or {}).get(s.name)
+            tags = [t for t in ("C" if info and info.concentration else "", "R" if info and info.ritual else "",
+                                s.source, "" if s.prepared else "unprepared") if t]
+            by_level.setdefault(info.level if info else -1, []).append(s.name + (f" ({', '.join(tags)})" if tags else ""))
         for lvl in sorted(by_level):
-            lines.append(f"  {'Cantrips' if lvl == 0 else f'Level {lvl}'}: {', '.join(by_level[lvl])}")
+            label = "Cantrips" if lvl == 0 else "Other" if lvl < 0 else f"Level {lvl}"
+            lines.append(f"  {label}: {', '.join(by_level[lvl])}")
     if inventory:
         lines.append(
             "Inventory: "

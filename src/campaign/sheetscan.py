@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .charsheet import (
     ABILITIES, SKILLS, ArmorClass, Attack, AttackOption, Bonus, CharacterFile, ClassLevel,
-    HitPoints, Item, Resource, Spell, Status,
+    FileSpell, HitPoints, Item, Resource, Status,
 )
 from .tools import ToolContext
 
@@ -174,7 +174,7 @@ class ScannedSheet(Model):
     attack_options: list[AttackOption] = []  # optional: scans read before it existed have none
     resources: list[Resource]
     spellcasting_ability: str
-    spells: list[Spell]
+    spells: list[FileSpell]
     inventory: list[Item]
     currency: Coins
     features: list[str]

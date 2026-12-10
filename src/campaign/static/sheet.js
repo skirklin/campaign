@@ -10,8 +10,10 @@
 // That's Edit mode. Play mode (play.js) is the same sheet laid out for the
 // table; the sheet opens in whichever this device used last.
 
-import { api, h, toast, sign, getPath, setPath, debounce, sessionNames, busy, inCampaign } from "./util.js";
+import { api, h, toast, sign, getPath, setPath, debounce, sessionNames, busy, inCampaign, enc } from "./util.js";
 import { InventoryView } from "./inventory.js";
+import { renderMarkdown } from "./markdown.js";
+import { choose, spellForm, tally, castingLine, kindLine, factList } from "./spells.js";
 
 export const ABILITIES = ["str", "dex", "con", "int", "wis", "cha"];
 export const ABILITY_NAMES = { str: "Strength", dex: "Dexterity", con: "Constitution", int: "Intelligence", wis: "Wisdom", cha: "Charisma" };
@@ -130,7 +132,7 @@ export async function sheetView(id) {
 }
 
 export class SheetView {
-  constructor({ id, campaign, can_edit, entity_id, copied_from, sheet, derived, log, files, inventory }) {
+  constructor({ id, campaign, can_edit, entity_id, copied_from, sheet, derived, spells, spellcasting, log, files, inventory }) {
     this.id = id;
     this.campaign = campaign;
     this.entityId = entity_id;
@@ -138,6 +140,8 @@ export class SheetView {
     this.canEdit = can_edit;
     this.sheet = sheet;
     this.derived = derived;
+    this.spellInfo = spells;  // what each of their spells is, from the campaign's catalog, by the name on the sheet
+    this.spellcasting = spellcasting;  // what each of their casting classes can choose
     this.log = log;
     this.files = files || [];
     this.inventory = inventory;  // what they carry and their purse, in the party's inventory
@@ -252,6 +256,12 @@ export class SheetView {
         const r = await api("PUT", `/api/characters/${this.id}`, body);
         this.derived = r.derived;
         this.log = r.log;
+        // A level up changes what they can choose; new spells come back with what they do.
+        const choices = JSON.stringify([r.spellcasting, Object.keys(r.spells)]);
+        const redraw = choices !== JSON.stringify([this.spellcasting, Object.keys(this.spellInfo)]);
+        this.spellInfo = r.spells;
+        this.spellcasting = r.spellcasting;
+        if (redraw && this.sections.spells) this.refresh("spells");
         this.updateDerived();
         this.refresh("log");
         this.status.textContent = "Saved";
@@ -284,7 +294,8 @@ export class SheetView {
   data() {
     return {
       id: this.id, campaign: this.campaign, can_edit: this.canEdit, entity_id: this.entityId,
-      copied_from: this.copiedFrom, sheet: this.sheet, derived: this.derived, log: this.log,
+      copied_from: this.copiedFrom, sheet: this.sheet, derived: this.derived, spells: this.spellInfo,
+      spellcasting: this.spellcasting, log: this.log,
       files: this.files, inventory: this.inventory,
     };
   }
@@ -837,9 +848,17 @@ export class SheetView {
     );
   }
 
+  // A spell on the sheet with what the catalog says it is: {level, school, description…} and theirs on top.
+  spellOf(sp) {
+    return { level: 0, ...(this.spellInfo[sp.name] || {}), ...sp };
+  }
+
+  // Their spells by level, named from the campaign's catalog: chosen off their classes' lists, with what's
+  // theirs about each (prepared, where it's from, what it spends, notes).
   spells() {
     const items = this.sheet.spells;
-    const order = items.map((s, i) => [s, i]).sort((a, b) => a[0].level - b[0].level || a[0].name.localeCompare(b[0].name));
+    const level = (sp) => this.spellInfo[sp.name]?.level ?? 0;
+    const order = items.map((s, i) => [s, i]).sort((a, b) => level(a[0]) - level(b[0]) || a[0].name.localeCompare(b[0].name));
     const out = [h("div.identity.compact",
       h("label.field", h("span", "Casting ability"),
         h("select", {
@@ -847,52 +866,67 @@ export class SheetView {
           onchange: (e) => { this.sheet.spellcasting_ability = e.target.value; this.changed("spellcasting ability"); },
         }, h("option", { value: "" }, "none"), ABILITIES.map((a) => h("option", { value: a }, ABILITY_NAMES[a])))),
     )];
-    let level = -1;
+    const infoOf = (sp) => this.spellInfo[sp.name];
+    out.push(h("div.casting-list", this.spellcasting.map((c) => h("div.casting",
+      h("div", h("strong", c.class), h("div.muted.small", [castingLine(c), ...tally(c, items, infoOf)].join(" · "))),
+      h("button.choose", { onclick: () => choose(this, c) }, "Choose spells…"))),
+      h("button.add", { onclick: () => choose(this, null) },
+        this.spellcasting.length ? "+ A spell from elsewhere (feat, item…)" : "+ Choose spells")));
+    let shown = -1;
     for (const [s, i] of order) {
-      if (s.level !== level) {
-        level = s.level;
-        out.push(h("h3", level === 0 ? "Cantrips" : `Level ${level}`));
+      if (level(s) !== shown) {
+        shown = level(s);
+        out.push(h("h3", shown === 0 ? "Cantrips" : `Level ${shown}`));
       }
       const open = this.openSpells.has(s);
+      const info = infoOf(s);
+      const tags = info ? [info.concentration && "C", info.ritual && "R"].filter(Boolean).join(" ") : "";
       out.push(h("div.row.spell",
         h("input", { type: "checkbox", checked: s.prepared, title: "Prepared", "aria-label": `${s.name} prepared`,
-          onchange: (e) => { s.prepared = e.target.checked; this.changed(`${s.name} prepared`); } }),
-        this.field(`spells.${i}.name`, { placeholder: "Spell", reason: "spell" }),
-        h("select", {
-          "aria-label": "Spell level", value: String(s.level),
-          onchange: (e) => { s.level = Number(e.target.value); this.changed("spell level"); this.refresh("spells"); },
-        }, Array.from({ length: 10 }, (_, l) => h("option", { value: String(l) }, l === 0 ? "C" : l))),
+          onchange: (e) => { s.prepared = e.target.checked; this.changed(`${s.name} prepared`); this.refresh("spells"); } }),
+        h("span.spell-name", s.name, tags && h("small.spell-tags", ` ${tags}`),
+          s.source && h("small.muted", ` · ${s.source}`), !info && h("small.muted", " · not in the catalog")),
         h("button.icon.keep-enabled", { title: open ? "Hide details" : "Details", "aria-expanded": String(open),
           "aria-label": `${s.name} details`,
           onclick: () => { open ? this.openSpells.delete(s) : this.openSpells.add(s); this.refresh("spells"); } }, open ? "▴" : "▾"),
         h("button.icon", { title: "Remove", "aria-label": `Remove ${s.name}`,
-          onclick: () => { items.splice(i, 1); this.changed("removed spell"); this.refresh("spells"); } }, "×"),
+          onclick: () => { items.splice(i, 1); this.changed(`removed ${s.name}`); this.refresh("spells"); } }, "×"),
       ));
       if (open) out.push(this.spellDetails(i));
     }
-    out.push(h("button.add", {
-      onclick: () => {
-        items.push({ name: "", level: 0, prepared: true, notes: "" });
-        this.refresh("spells");
-        const inputs = this.sections.spells.body.querySelectorAll(".spell input:not([type=checkbox])");
-        [...inputs].find((x) => !x.value)?.focus();
-        this.changed("added spell");
-      },
-    }, "+ Add spell"));
+    if (!items.length) out.push(h("p.empty", "No spells yet."));
     return out;
   }
 
-  // What a spell is and does, opened under its row.
+  // What a spell is, as the campaign's catalog says, and what's theirs about it, opened under its row.
   spellDetails(i) {
-    const f = (key, label, opts = {}) => this.field(`spells.${i}.${key}`, { label, reason: "spell", ...opts });
+    const sp = this.sheet.spells[i];
+    const info = this.spellInfo[sp.name];
+    const f = (key, label, opts = {}) => this.field(`spells.${i}.${key}`, { label, reason: `${sp.name} ${key}`, ...opts });
     return h("div.spell-details",
+      info && h("p.muted.small", kindLine(info)),
+      info && factList(info),
+      info?.description && h("div.spell-text", renderMarkdown(info.description)),
       h("div.spell-detail-grid",
-        f("school", "School"), f("casting_time", "Casting time"), f("range", "Range"),
-        f("components", "Components"), f("duration", "Duration"), f("source", "From", { placeholder: "their class" }),
-        f("spends", "Spends", { placeholder: "a slot" }),
-        h("div.spell-flags", f("concentration", "Concentration", { type: "checkbox" }), f("ritual", "Ritual", { type: "checkbox" }))),
-      f("description", "What it does", { type: "textarea", rows: 5 }),
-      f("notes", "Notes", { type: "textarea", rows: 2 }));
+        f("source", "From", { placeholder: "their class" }), f("spends", "Spends", { placeholder: "a slot" })),
+      f("notes", "Notes", { type: "textarea", rows: 2 }),
+      h("button.link.keep-enabled", { onclick: () => this.editSpell(sp.name) },
+        info ? "What this spell says, in this campaign…" : "Say what this spell is…"));
+  }
+
+  // The catalog's spell, to read in full and (with the right) change for the campaign.
+  async editSpell(name) {
+    const slug = this.campaign.slug;
+    let entry = null;
+    try {
+      entry = await api("GET", `/api/campaigns/${slug}/spells/${enc(name)}`);
+    } catch {
+      // Not in the catalog: say what it is.
+    }
+    spellForm(slug, entry, async () => {
+      await this.flush();
+      this.reload();
+    }, entry ? {} : { name });
   }
 
   async exportJson() {

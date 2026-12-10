@@ -18,7 +18,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from .blobs import BlobStore
 from .ingest import CHUNKER_VERSION, ParsedDoc
@@ -296,6 +296,20 @@ CREATE TABLE characters (
 CREATE INDEX characters_owner ON characters(owner_id);
 CREATE INDEX characters_entity ON characters(entity_id);
 
+-- A campaign's own spells, in its spell catalog with the SRD's (spells.py): from other books,
+-- homebrew, or the campaign's own wording of an SRD spell (same key), which then stands for it.
+-- Sheets name their spells; this says what one is.
+CREATE TABLE spells (
+    id           INTEGER PRIMARY KEY,
+    campaign_id  INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    key          TEXT NOT NULL,              -- rules.key(name): how it's matched
+    name         TEXT NOT NULL,
+    definition   TEXT NOT NULL,              -- JSON: charsheet.SpellInfo
+    added_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    updated_at   TEXT NOT NULL,
+    UNIQUE (campaign_id, key)
+);
+
 CREATE TABLE character_log (
     id            INTEGER PRIMARY KEY,
     character_id  INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
@@ -467,87 +481,35 @@ CREATE INDEX inventory_log_campaign ON inventory_log(campaign_id, id);
 # While this is a prototype there are no migrations: a schema change edits
 # SCHEMA and bumps the version, and if the data in the one deployment is worth
 # keeping, a step from the version before goes in UPGRADES until it has run.
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 
 # Steps that bring the deployed database up to SCHEMA_VERSION, keyed by the
 # version they start from. Delete each once the deployment has taken it.
 # They run with foreign keys off, so a table can be rebuilt without its
 # dependents cascading away; references are checked afterwards.
-# 22: an alias is known to the party from a session, or not at all, like a fact. Names from a
-# DM-only book weren't shown to players; every other was, from the session it was written at.
-# And references titled by their file's name get a title with spaces.
-_ALIASES_KNOWN = """
-ALTER TABLE aliases ADD COLUMN party_knows_from INTEGER;
-UPDATE aliases SET party_knows_from = coalesce((SELECT r.session FROM runs r WHERE r.id = aliases.run_id), 0)
- WHERE run_id NOT IN (SELECT r.id FROM runs r JOIN sources s ON s.id = r.source_id
-                      WHERE r.kind = 'book' AND s.dm_only = 1);
--- A reference's title, when it was its file's name, reads like a title.
-UPDATE sources SET title = trim(replace(title, '_', ' '))
- WHERE kind != 'transcript' AND filename IS NOT NULL AND title || '.' = substr(filename, 1, length(title) + 1);
-"""
+# 24: spells are in a catalog (spells.py); a sheet names its spells and keeps only what's theirs about
+# each. What a sheet said of a spell the SRD doesn't have becomes the campaign's own.
+def _spell_catalog(conn: sqlite3.Connection) -> None:
+    from . import rules
 
-# 23: a journal entry has a position in its session, so entries can be put in order.
-_EVENT_ORDER = """
-CREATE TABLE events_new (
-    id           INTEGER PRIMARY KEY,
-    campaign_id  INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
-    session      INTEGER NOT NULL,
-    position     INTEGER NOT NULL,
-    text         TEXT NOT NULL,
-    run_id       INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-    created_at   TEXT NOT NULL
-);
-INSERT INTO events_new SELECT id, campaign_id, session,
-       row_number() OVER (PARTITION BY campaign_id, session ORDER BY id), text, run_id, created_at FROM events;
-DROP TABLE events;
-ALTER TABLE events_new RENAME TO events;
-CREATE INDEX events_order ON events(campaign_id, session, position);
-"""
+    conn.execute(SCHEMA[SCHEMA.index("CREATE TABLE spells ("):].split(";")[0])
+    mine = {"name", "prepared", "source", "spends", "notes"}
+    info = {"name", "level", "school", "casting_time", "range", "components", "duration", "concentration",
+            "ritual", "description"}
+    for row in conn.execute("SELECT id, campaign_id, sheet FROM characters WHERE sheet IS NOT NULL").fetchall():
+        sheet = json.loads(row["sheet"])
+        for sp in sheet.get("spells", []):
+            if not rules.find(sp["name"], "spell"):
+                conn.execute(
+                    "INSERT OR IGNORE INTO spells (campaign_id, key, name, definition, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    (row["campaign_id"], rules.key(sp["name"]), sp["name"],
+                     json.dumps({k: v for k, v in sp.items() if k in info} | {"classes": []}), now()))
+        sheet["spells"] = [{k: v for k, v in sp.items() if k in mine} for sp in sheet.get("spells", [])]
+        conn.execute("UPDATE characters SET sheet = ? WHERE id = ?", (json.dumps(sheet), row["id"]))
 
-UPGRADES: dict[int, str] = {
-    23: _EVENT_ORDER,
-    22: _ALIASES_KNOWN + _EVENT_ORDER,
-    # 21: a session has as many uploads as it was given (its ingest runs), not one source.
-    21: """
-ALTER TABLE runs ADD COLUMN recap_before TEXT;
-UPDATE runs SET source_id = (SELECT s.source_id FROM sessions s
-                             WHERE s.campaign_id = runs.campaign_id AND s.number = runs.session)
- WHERE kind = 'ingest' AND source_id IS NULL;
--- A session read from a transcript that recorded nothing still lists it.
-INSERT INTO runs (campaign_id, kind, session, source_id, label, created_at)
-SELECT s.campaign_id, 'ingest', s.number, s.source_id, coalesce(src.filename, src.title), src.created_at
-  FROM sessions s JOIN sources src ON src.id = s.source_id
- WHERE NOT EXISTS (SELECT 1 FROM runs r WHERE r.kind = 'ingest' AND r.source_id = s.source_id);
--- A session's uploads are made when it's applied now: one waiting for review keeps its text
--- (blob) and name, and no source of its own. Transcripts no session was built from go.
-UPDATE jobs SET result = json_remove(json_set(result,
-       '$.blob', coalesce((SELECT blob FROM sources WHERE id = json_extract(jobs.result, '$.source_id')),
-                          json_extract(input, '$.transcript_blob'), json_extract(input, '$.blob')),
-       '$.name', coalesce(json_extract(input, '$.name'), 'notes')), '$.source_id')
- WHERE kind = 'ingest' AND json_extract(result, '$.review') = 'pending';
-CREATE TEMP TABLE unused AS SELECT id FROM sources WHERE kind = 'transcript'
-   AND id NOT IN (SELECT source_id FROM runs WHERE source_id IS NOT NULL);
-DELETE FROM chunks WHERE source_id IN (SELECT id FROM unused);
-DELETE FROM nodes WHERE source_id IN (SELECT id FROM unused);
-DELETE FROM digest_nodes WHERE source_id IN (SELECT id FROM unused);
-DELETE FROM sources WHERE id IN (SELECT id FROM unused);
-DROP TABLE unused;
-CREATE TABLE sessions_new (
-    id           INTEGER PRIMARY KEY,
-    campaign_id  INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
-    number       INTEGER NOT NULL,
-    played_on    TEXT,
-    title        TEXT NOT NULL DEFAULT '',
-    summary      TEXT NOT NULL DEFAULT '',
-    kind         TEXT NOT NULL DEFAULT 'played' CHECK (kind IN ('played', 'recap')),
-    covers       INTEGER,
-    UNIQUE (campaign_id, number)
-);
-INSERT INTO sessions_new SELECT id, campaign_id, number, played_on, title, summary, kind, covers FROM sessions;
-DROP TABLE sessions;
-ALTER TABLE sessions_new RENAME TO sessions;
-""" + _ALIASES_KNOWN + _EVENT_ORDER,
-}
+
+# A step is SQL, or a function that takes the connection (inside the step's transaction).
+UPGRADES: dict[int, str | Callable[[sqlite3.Connection], None]] = {24: _spell_catalog}
 
 
 def now() -> str:
@@ -643,7 +605,11 @@ class Store:
         # dependents don't cascade away when the old one is dropped.
         self.conn.execute("PRAGMA foreign_keys = OFF")
         try:
-            self.conn.executescript(f"BEGIN;\n{step}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;")
+            self.conn.executescript(f"BEGIN;\n{step if isinstance(step, str) else ''}")
+            if callable(step):
+                step(self.conn)
+            self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self.conn.commit()
         except Exception:
             self.conn.rollback()
             raise
@@ -1683,6 +1649,29 @@ class Store:
             "INSERT INTO character_log (character_id, change, reason, created_at) VALUES (?, ?, ?, ?)",
             (character_id, json.dumps(sheet), reason, now()),
         )
+
+    # -- a campaign's own spells (spells.Catalog) --------------------------------------
+
+    def campaign_spells(self, campaign_id: int) -> list[dict[str, Any]]:
+        """{key, name, definition (dict), added_by, updated_at} for each of the campaign's own spells."""
+        rows = self.conn.execute(
+            "SELECT key, name, definition, added_by, updated_at FROM spells WHERE campaign_id = ? ORDER BY name",
+            (campaign_id,))
+        return [dict(r) | {"definition": json.loads(r["definition"])} for r in rows]
+
+    def put_spell(self, campaign_id: int, key: str, definition: dict[str, Any], added_by: int | None) -> None:
+        """Add a spell to the campaign's own, or change the one with this key (keeping who added it)."""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO spells (campaign_id, key, name, definition, added_by, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT (campaign_id, key) DO UPDATE SET name = excluded.name, definition = excluded.definition,"
+                " updated_at = excluded.updated_at",
+                (campaign_id, key, definition["name"], json.dumps(definition), added_by, now()))
+
+    def delete_spell(self, campaign_id: int, key: str) -> bool:
+        with self.conn:
+            return self.conn.execute("DELETE FROM spells WHERE campaign_id = ? AND key = ?",
+                                     (campaign_id, key)).rowcount > 0
 
     def delete_character(self, character_id: int) -> bool:
         with self.conn:

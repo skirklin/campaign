@@ -219,7 +219,7 @@ a.card:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)
 }
 .name-input:hover, .name-input:focus { border-color: var(--border) !important; padding-left: .5rem !important; }
 .save-status { font-size: .8rem; color: var(--muted); }
-.head-actions { display: flex; gap: .4rem; margin-left: auto; }
+.head-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-left: auto; }
 
 .identity { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: .5rem; }
 .identity.compact { grid-template-columns: minmax(0, 14rem); margin-bottom: .3rem; }
@@ -275,7 +275,18 @@ a.card:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)
 
 .rows { display: flex; flex-direction: column; gap: .3rem; }
 .row { display: grid; gap: .35rem; align-items: center; }
-.row.spell { grid-template-columns: auto 1fr 3.6rem auto auto; }
+.row.spell { grid-template-columns: auto 1fr auto auto; align-items: center; }
+.spell-name { min-width: 0; overflow-wrap: anywhere; }
+.spell-tags { color: var(--muted); font-weight: 600; letter-spacing: .05em; }
+.spell-text { font-size: .92rem; }
+.spell-text .md > :first-child { margin-top: 0; }
+.spell-text .md > :last-child { margin-bottom: 0; }
+.spell-details > button.link { color: var(--accent); text-decoration: underline; font-size: .9rem; }
+.casting-list { display: flex; flex-direction: column; gap: .4rem; margin: .5rem 0 .2rem; }
+.casting { display: flex; align-items: center; justify-content: space-between; gap: .6rem; padding: .5rem .6rem;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
+.casting button.choose { flex: none; }
+.casting-list > button.add { align-self: flex-start; margin-top: 0; }
 .spell-details { display: flex; flex-direction: column; gap: .4rem; padding: .3rem 0 .7rem 1.6rem; border-bottom: 1px dotted var(--border); }
 .spell-detail-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: .4rem .6rem; }
 .spell-flags { display: flex; flex-wrap: wrap; gap: .4rem .8rem; align-items: center; grid-column: 1 / -1; }
@@ -791,7 +802,7 @@ button, a, summary { touch-action: manipulation; }
 .play-spell summary::after { content: "▸"; color: var(--muted); margin-left: .25rem; transition: transform .15s; }
 .play-spell[open] summary::after { transform: rotate(90deg); }
 .play-spell.unprepared summary > span { color: var(--muted); }
-.play-spell p { margin: 0 0 .5rem; font-size: .92rem; white-space: pre-wrap; }
+.play-spell > p { margin: 0 0 .5rem; font-size: .92rem; white-space: pre-wrap; }
 .play-spell .spell-tags { color: var(--muted); font-weight: 600; letter-spacing: .05em; }
 .spell-facts { display: grid; grid-template-columns: auto 1fr; gap: .1rem .75rem; margin: 0 0 .5rem; font-size: .88rem; }
 .spell-facts dt { color: var(--muted); }
@@ -894,6 +905,30 @@ button.tray-roll { margin-top: .6rem; padding: .8rem; font-size: 1.1rem; border-
 .tray-result .roll-total.fumble { color: var(--danger); }
 .tray-result .roll-detail { color: var(--muted); word-break: break-word; }
 dialog.bottom-sheet h3 { margin-top: .4rem; }
+
+/* -- choosing spells off a class's list, and saying what one is -------------------------- */
+
+dialog.spell-picker[open] { display: flex; flex-direction: column; height: 90dvh; overflow: hidden; }
+dialog.spell-picker .sheet-title, dialog.spell-picker .sheet-grip, .picker-controls, .picker-status, .picker-foot { flex: none; }
+.picker-controls { display: flex; gap: .4rem; flex-wrap: wrap; }
+.picker-controls select { flex: 1 1 10rem; min-width: 0; }
+.picker-controls input { flex: 2 1 12rem; min-width: 0; width: auto; }
+.picker-status { margin: .4rem 0; }
+.picker-list { flex: 1; overflow-y: auto; overscroll-behavior: contain; margin: 0 -.2rem; padding: 0 .2rem; }
+.picker-list h3 { position: sticky; top: 0; background: var(--surface); margin: 0; padding: .45rem 0 .2rem;
+  font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.picker-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-bottom: 1px dotted var(--border); }
+.picker-pick { display: grid; grid-template-columns: auto 1fr; column-gap: .55rem; align-items: center; padding: .45rem 0; cursor: pointer; }
+.picker-pick input { grid-row: span 2; width: 1.15rem; height: 1.15rem; }
+.picker-name { font-weight: 600; }
+.picker-more { grid-column: 1 / -1; padding: 0 0 .6rem 1.7rem; font-size: .9rem; }
+
+.picker-foot { display: flex; justify-content: space-between; gap: .5rem; padding-top: .6rem; border-top: 1px solid var(--border); }
+.spell-form { display: flex; flex-direction: column; gap: .55rem; }
+.spell-form .spell-flags { display: flex; gap: 1rem; }
+.spell-classes { display: flex; flex-wrap: wrap; gap: .3rem .9rem; border: 1px solid var(--border); border-radius: var(--radius); padding: .4rem .6rem; margin: 0; }
+.spell-classes legend { font-size: .85rem; color: var(--muted); padding: 0 .3rem; }
+.spell-form .actions { display: flex; justify-content: flex-end; gap: .5rem; flex-wrap: wrap; }
 
 ul.rolls { list-style: none; margin: 0; padding: 0; }
 ul.rolls li { padding: .35rem 0; border-bottom: 1px dotted var(--border); }

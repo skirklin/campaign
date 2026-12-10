@@ -38,6 +38,19 @@ def key(name: str) -> str:
     return re.sub(r"[^a-z0-9+]", "", name)
 
 
+# Spells the SRD names without the wizard the Player's Handbook names them for: Tasha's Hideous Laughter.
+ALIASES = {
+    "Tasha's Hideous Laughter": "Hideous Laughter", "Melf's Acid Arrow": "Acid Arrow", "Bigby's Hand": "Arcane Hand",
+    "Leomund's Tiny Hut": "Tiny Hut", "Leomund's Secret Chest": "Secret Chest",
+    "Otiluke's Resilient Sphere": "Resilient Sphere", "Otiluke's Freezing Sphere": "Freezing Sphere",
+    "Evard's Black Tentacles": "Black Tentacles", "Mordenkainen's Faithful Hound": "Faithful Hound",
+    "Mordenkainen's Magnificent Mansion": "Magnificent Mansion", "Mordenkainen's Private Sanctum": "Private Sanctum",
+    "Mordenkainen's Sword": "Arcane Sword", "Tenser's Floating Disk": "Floating Disk",
+    "Otto's Irresistible Dance": "Irresistible Dance", "Drawmij's Instant Summons": "Instant Summons",
+    "Nystul's Magic Aura": "Arcanist's Magic Aura", "Rary's Telepathic Bond": "Telepathic Bond",
+}
+
+
 def singular(word: str) -> str:
     for end, to in (("ies", "y"), ("ves", "fe"), ("es", ""), ("s", "")):
         if word.endswith(end) and len(word) > len(end) + 2:
@@ -49,6 +62,9 @@ def singular(word: str) -> str:
 
 # When names collide, the thing before the spell: "Shield" in a pack is the shield, not the spell.
 PRIORITY = {"magic item": 0, "armor": 1, "weapon": 2, "gear": 3, "spell": 4}
+
+
+_ALIASES = {key(k): v for k, v in ALIASES.items()}
 
 
 @cache
@@ -86,6 +102,7 @@ def find(name: str, kind: str | None = None) -> dict[str, Any] | None:
     """The entry called this (give or take case, plurals and punctuation), of `kind` if given.
     A spell can be named as it's used: "Water Walking" is Water Walk."""
     by, _ = _data()
+    name = _ALIASES.get(key(name), name)
     words = name.split()
     tries = [name] + ([" ".join(words[:-1] + [singular(words[-1])]), " ".join(singular(w) for w in words)] if words else [])
     for n in tries:
