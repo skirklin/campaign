@@ -128,7 +128,8 @@ the user says happened at the table. A question about running something
 what-if is not an event: answer it, and if it might also have happened,
 offer to record it rather than recording it. If the user says something
 you recorded didn't happen or was wrong, correct it (edit_fact,
-edit_journal_entry, edit_session, rename_entity, remove_alias) or take it
+edit_journal_entry, edit_session, rename_entity, remove_alias, move_fact
+for a fact on the wrong entity, merge_entities for a duplicate) or take it
 back (retract_fact, delete_journal_entry, delete_entity, delete_session): anything written
 about play can be fixed, whichever session or chat wrote it.
 
@@ -202,7 +203,7 @@ Work in this order:
      learned, a quest's objectives, giver and reward;
    - end_fact for a statement that stopped being true;
    - party_learned when the party uncovers something the book already says
-     (look up the fact id first);
+     (hidden_facts gives the fact ids of what the party doesn't know yet);
    - modality "rumor" for claims the party heard but hasn't confirmed.
 5. Log the session's key events with add_journal_entry, in order, naming the
    entities involved: as many as the material has, up to about 20.
@@ -673,6 +674,10 @@ _DESCRIBE: dict[str, Callable[[dict[str, Any]], str]] = {
     "remove_alias": lambda a: f"{a.get('entity', '?')} no longer goes by “{a.get('alias', '')}”",
     "rename_entity": lambda a: f"Renamed {a.get('entity', '?')} to {a.get('name', '?')}",
     "delete_entity": lambda a: f"Deleted {a.get('entity', '?')}",
+    "merge_entities": lambda a: (f"Merged {a.get('merge', '?')} into {a.get('keep', '?')}" if a.get("confirm")
+                      else f"Checked what merging {a.get('merge', '?')} into {a.get('keep', '?')} would move"),
+    "move_fact": lambda a: f"Moved fact {a.get('fact_id', '?')} to {a.get('to', '?')}",
+    "hidden_facts": lambda a: f"Listed what the party doesn't know about {a.get('entity', '?')}",
     "delete_session": lambda a: (f"Deleted session {a.get('number', '?')}" if a.get("confirm")
                       else f"Checked what deleting session {a.get('number', '?')} would remove"),
     "edit_session": lambda a: f"Rewrote session {a.get('number', '?')}"

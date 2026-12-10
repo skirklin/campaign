@@ -280,6 +280,25 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         hits = world.lookup(name, as_of=as_of_session)
         return _json([_capped(h) for h in hits]) if hits else "No match. Try find_entities or search_reference."
 
+    def hidden_facts(entity: str) -> str:
+        """The facts about an entity the party doesn't know (yet), to mark the ones they've learned
+        with party_learned. In a player's campaign the reference material's give only their fact_id,
+        so nothing is spoiled; what the table wrote itself reads in full.
+
+        Args:
+            entity: The entity, by its name or an alias.
+        """
+        e = _entity(entity)
+        if isinstance(e, str):
+            return e
+        facts = world.hidden_facts(e["id"])
+        if not facts:
+            return f"The party knows everything recorded about {e['name']}."
+        if campaign.spoiler_safe:
+            facts = [f if f["from_play"] else {"fact_id": f["fact_id"], "source": "the reference material"} for f in facts]
+        return _json({"entity": e["name"], "hidden": [
+            {k: v for k, v in f.items() if k not in ("party_knows", "from_play")} for f in facts]})
+
     def stat_block(name: str) -> str:
         """The full stat block of a creature or NPC, as the book prints it, ready to run in combat.
 
@@ -875,7 +894,7 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         """Delete an entity that shouldn't exist (a duplicate, a misheard name, one made to hold a
         secret wrongly), with everything recorded about it. Journal entries stay, without it. Not for
         something the reference material describes, a character, or what's in the party's inventory;
-        for a duplicate with its own history, merging (in the app) keeps both.
+        for a duplicate with its own history, merge_entities keeps both.
 
         Args:
             entity: The entity, by its name or an alias.
@@ -887,6 +906,70 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
             return f"{e['name']} can't be deleted: {why}."
         world.delete_entity(e["id"])
         return f"Deleted {e['name']}."
+
+    def merge_entities(keep: str, merge: str, confirm: bool = False) -> str:
+        """Fold a duplicate into the entity it really is: two entries for one person, place or thing
+        (a misheard name, an epithet the book lists apart, a creature and the lore about it). Everything
+        about `merge` moves to `keep`: its facts (the reference material's too, which stay there when
+        the book is digested again), names, journal entries, character sheet and inventory, and its
+        name becomes an alias, known to the party since they first knew of it. Where both have a
+        current value for the same attribute, the newer stays current. Then `merge` is gone.
+
+        Never merge a persona into who it really is while that's a secret: players see the alias.
+        First call it without confirm: that changes nothing and says what would move. Show the
+        user, and call again with confirm=true once they agree.
+
+        Args:
+            keep: The entity that stays, by its name or an alias.
+            merge: The duplicate, by its name or an alias.
+            confirm: True to merge; leave out to see what would move.
+        """
+        k, m = _entity(keep), _entity(merge)
+        if isinstance(k, str):
+            return k
+        if isinstance(m, str):
+            return m
+        if k["id"] == m["id"]:
+            return f"{keep!r} and {merge!r} are both {k['name']} already."
+        try:
+            p = world.merge_preview(k["id"], m["id"])
+        except ValueError as err:
+            return f"Not merged: {err}."
+        if confirm:
+            world.merge(k["id"], m["id"])
+        moves = [f"{p['facts']} facts" + (f" ({p['book_facts']} from the reference material)" if p["book_facts"] else ""),
+                 f"{p['journal_entries']} journal entries"]
+        if p["aliases"]:
+            moves.append("its names " + ", ".join(map(repr, p["aliases"])))
+        if p["inventory"]:
+            moves.append(f"{p['inventory']} inventory entries")
+        if p["character"]:
+            moves.append("its character sheet")
+        then = f"{m['name']!r} becomes an alias of {k['name']}" + (
+            "" if p["name_known_from"] is not None else " that the party doesn't know (they haven't heard of it)")
+        if p["clashes"]:
+            then += "; both have a current " + ", ".join(p["clashes"]) + ", and the newer value stays current"
+        if not confirm:
+            return (f"Nothing merged yet. Merging {m['name']} into {k['name']} would move " + ", ".join(moves)
+                    + f"; {then}. Call again with confirm=true to merge.")
+        return f"Merged {m['name']} into {k['name']}: moved " + ", ".join(moves) + f"; {then}."
+
+    def move_fact(fact_id: int, to: str) -> str:
+        """Put a fact on the entity it's really about, when it was recorded on the wrong one (or one
+        entry's facts belong to two things). Any fact, the reference material's too: it stays where
+        it's put when the book is digested again. Its dates, source and whether the party knows it
+        stay as they are. To fold a whole duplicate in, use merge_entities.
+
+        Args:
+            fact_id: The fact_id shown by lookup (or hidden_facts).
+            to: The entity it's about, by its name or an alias.
+        """
+        e = _entity(to)
+        if isinstance(e, str):
+            return e
+        if not world.move_fact(fact_id, e["id"], ctx.run()):
+            return f"No fact {fact_id}."
+        return f"Fact {fact_id} is now about {e['name']}."
 
     def party_learned(fact_id: int, session: int | None = None) -> str:
         """Note that the party has now learned an existing fact (for example a secret from the book).
@@ -1295,6 +1378,7 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         list_sources,
         outline,
         lookup,
+        hidden_facts,
         find_entities,
         timeline,
         stat_block,
@@ -1311,7 +1395,8 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
         get_character,
         inventory,
     ]
-    writers = [add_recap, move_session, edit_session, delete_session, record_fact, end_fact, retract_fact, edit_fact, party_learned, keep_from_party,
+    writers = [add_recap, move_session, edit_session, delete_session, record_fact, end_fact, retract_fact, edit_fact, move_fact,
+               party_learned, keep_from_party, merge_entities,
                add_journal_entry, move_journal_entry, delete_journal_entry, edit_journal_entry, set_alias, remove_alias, rename_entity,
                delete_entity, update_character, create_character, add_party_member, refresh_from_dndbeyond, add_items, change_item, give_item, sell_item, link_item, change_coin,
                split_party_coin, define_item, define_spell]
@@ -1321,7 +1406,8 @@ def build_tools(ctx: ToolContext, writable: bool = True) -> list[Callable[..., s
 
 # The tools that change the campaign: left out for a viewer, and only proposed during an ingest the DM reviews.
 WRITE_TOOLS = (
-    "add_recap", "move_session", "edit_session", "delete_session", "record_fact", "end_fact", "retract_fact", "edit_fact", "party_learned",
+    "add_recap", "move_session", "edit_session", "delete_session", "record_fact", "end_fact", "retract_fact", "edit_fact", "move_fact",
+    "party_learned", "merge_entities",
     "keep_from_party", "add_journal_entry", "move_journal_entry", "delete_journal_entry", "edit_journal_entry", "set_alias", "remove_alias",
     "rename_entity", "delete_entity",
     "update_character", "create_character", "add_party_member", "refresh_from_dndbeyond", "add_items", "change_item",

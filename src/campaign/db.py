@@ -192,6 +192,7 @@ CREATE TABLE facts (
     pages             TEXT NOT NULL DEFAULT '[]',
     run_id            INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
     closed_by_run     INTEGER REFERENCES runs(id) ON DELETE SET NULL,
+    moved             INTEGER NOT NULL DEFAULT 0,  -- a book fact the table put on another entity: it stays there
     created_at        TEXT NOT NULL
 );
 CREATE INDEX facts_entity ON facts(entity_id, attribute, valid_to);
@@ -481,35 +482,17 @@ CREATE INDEX inventory_log_campaign ON inventory_log(campaign_id, id);
 # While this is a prototype there are no migrations: a schema change edits
 # SCHEMA and bumps the version, and if the data in the one deployment is worth
 # keeping, a step from the version before goes in UPGRADES until it has run.
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 
 # Steps that bring the deployed database up to SCHEMA_VERSION, keyed by the
 # version they start from. Delete each once the deployment has taken it.
 # They run with foreign keys off, so a table can be rebuilt without its
 # dependents cascading away; references are checked afterwards.
-# 24: spells are in a catalog (spells.py); a sheet names its spells and keeps only what's theirs about
-# each. What a sheet said of a spell the SRD doesn't have becomes the campaign's own.
-def _spell_catalog(conn: sqlite3.Connection) -> None:
-    from . import rules
-
-    conn.execute(SCHEMA[SCHEMA.index("CREATE TABLE spells ("):].split(";")[0])
-    mine = {"name", "prepared", "source", "spends", "notes"}
-    info = {"name", "level", "school", "casting_time", "range", "components", "duration", "concentration",
-            "ritual", "description"}
-    for row in conn.execute("SELECT id, campaign_id, sheet FROM characters WHERE sheet IS NOT NULL").fetchall():
-        sheet = json.loads(row["sheet"])
-        for sp in sheet.get("spells", []):
-            if not rules.find(sp["name"], "spell"):
-                conn.execute(
-                    "INSERT OR IGNORE INTO spells (campaign_id, key, name, definition, updated_at) VALUES (?, ?, ?, ?, ?)",
-                    (row["campaign_id"], rules.key(sp["name"]), sp["name"],
-                     json.dumps({k: v for k, v in sp.items() if k in info} | {"classes": []}), now()))
-        sheet["spells"] = [{k: v for k, v in sp.items() if k in mine} for sp in sheet.get("spells", [])]
-        conn.execute("UPDATE characters SET sheet = ? WHERE id = ?", (json.dumps(sheet), row["id"]))
-
-
 # A step is SQL, or a function that takes the connection (inside the step's transaction).
-UPGRADES: dict[int, str | Callable[[sqlite3.Connection], None]] = {24: _spell_catalog}
+UPGRADES: dict[int, str | Callable[[sqlite3.Connection], None]] = {
+    # 25: a book fact can be moved to another entity, and stays there when the book is applied again.
+    25: "ALTER TABLE facts ADD COLUMN moved INTEGER NOT NULL DEFAULT 0;",
+}
 
 
 def now() -> str:
