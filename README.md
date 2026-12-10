@@ -485,7 +485,9 @@ its input so a redo doesn't buy it twice. Progress is written to
 `job_log`, which the page shows live. Failures retry after 1 and 4
 minutes, then show **Retry**; a failure that retrying can't fix (a file
 that isn't a sheet, a character name already taken) fails at once.
-**Cancel** stops a job at its next step and undoes what it wrote. A new
+**Cancel** stops a job at its next step and undoes what it wrote;
+**Dismiss** puts a failed one away (it's cancelled, and leaves the list),
+say when a later upload did what it couldn't. A new
 kind is a function in `jobs.KINDS` plus an endpoint that adds the row.
 
 **Digesting is a target, not a job.** The page calls it reading.

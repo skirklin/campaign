@@ -331,7 +331,8 @@ a.card:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)
 .file-row input { width: auto; flex: 1; }
 
 .job { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
-.job-head { display: flex; gap: .6rem; align-items: center; padding: .5rem .8rem; background: var(--surface-2); }
+.job-head { display: flex; flex-wrap: wrap; gap: .4rem .6rem; align-items: center; padding: .5rem .8rem; background: var(--surface-2); }
+.job-status { min-width: 0; overflow-wrap: anywhere; }  /* a long error wraps, and Retry stays on the card */
 .job-head > strong { margin-right: auto; }
 .job-actions { display: flex; gap: .4rem; }
 .jobs .job + .job { margin-top: .6rem; }

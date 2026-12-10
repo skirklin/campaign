@@ -334,6 +334,11 @@ def test_character_from_a_scan(client, monkeypatch):
                                          files={"file": ("ireth.png", b"png")}).json()["job"])
     assert again["state"] == "failed" and "already has a character called Ireth" in again["error"]
     assert client.post(f"/api/campaigns/strahd/jobs/{again['id']}/retry").status_code == 202
+    # Failed again, it can be put away instead: dismissed, it's cancelled and leaves the list.
+    again = wait_for(client, again["id"])
+    assert again["state"] == "failed"
+    assert client.delete(f"/api/campaigns/strahd/jobs/{again['id']}").status_code == 204
+    assert client.get(f"/api/campaigns/strahd/jobs/{again['id']}").json()["state"] == "cancelled"
 
     # The scan is kept with the character it made, to check the sheet against.
     cid = job["result"]["character"]

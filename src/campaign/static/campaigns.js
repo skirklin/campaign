@@ -783,10 +783,10 @@ function jobPanel(c, id, opts) {
   const el = h("div.job", h("div.job-head", title, statusEl, toggle, actions), out, result);
   el.classList.toggle("show-reasoning", showReasoning);
   let finished = false;
-  const act = (label, method, path, cls = "") => (canEdit(c) || opts.anyone) && h(`button${cls}`, {
+  const act = (label, method, path, cls = "", then = update) => (canEdit(c) || opts.anyone) && h(`button${cls}`, {
     onclick: async () => {
       try {
-        update(await api(method, `${base}/jobs/${id}${path}`) || { id, state: "cancelled", log: [] });
+        then(await api(method, `${base}/jobs/${id}${path}`) || { id, state: "cancelled", log: [] });
       } catch (err) {
         toast(err.message, true);
       }
@@ -812,6 +812,7 @@ function jobPanel(c, id, opts) {
     actions.replaceChildren(
       job.state === "failed" || job.state === "cancelled" ? act("Retry", "POST", "/retry") : "",
       job.state === "wanted" || job.state === "running" ? act("Cancel", "DELETE", "", ".danger") : "",
+      job.state === "failed" ? act("Dismiss", "DELETE", "", "", () => el.remove()) : "",  // put away: it goes from the list
     );
     if (job.state === "done" && job.result && !finished) {
       finished = true;
