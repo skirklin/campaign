@@ -1119,7 +1119,26 @@ body:has(.chat-form) #toast { bottom: calc(6.5rem + env(safe-area-inset-bottom))
 .add-panel { margin-top: 1rem; }
 .add-panel > summary { cursor: pointer; color: var(--accent); font-weight: 500; padding: .3rem 0; }
 .add-panel[open] > summary { margin-bottom: .5rem; }
-.add-character > * + * { margin-top: .8rem; }
+/* Adding a character: create or import, each opening its own panel. */
+.add-flow { margin-top: 1rem; }
+.add-flow-buttons { display: flex; gap: .5rem; flex-wrap: wrap; }
+.add-flow-buttons button[aria-pressed=true]:not(.primary) { border-color: var(--accent); color: var(--accent); }
+.add-flow-panel { margin-top: .8rem; }
+.create-character { max-width: 28rem; }
+.create-character > p { margin: .4rem 0 0; }
+.import-options { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); gap: .8rem; }
+.import-option { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: .7rem .85rem; }
+.import-option h3 { margin: 0 0 .15rem; color: var(--text); font-size: 1rem; }
+.import-option > p.muted { margin: 0 0 .55rem; }
+.import-option > p { margin: 0; }
+.import-option .ddb-paste { margin-top: .5rem; }
+.import-option .ddb-paste textarea { margin: .3rem 0; }
+.read-in .import-option { background: var(--surface-2); border-color: transparent; }
+.player-line { margin: -.2rem 0 .6rem; }
+.player-line > p { margin: 0; }
+.player-line .accent { color: var(--accent); text-decoration: underline; }
+.player-panel { max-width: 32rem; }
+.player-panel .actions { margin-top: .6rem; }
 .campaign-card { display: flex; flex-direction: column; gap: .3rem; }
 .badge.in-play { color: var(--ok); border-color: currentColor; }
 .end-fact { margin-left: .4rem; color: var(--muted); }
@@ -1342,9 +1361,6 @@ select.visibility { width: auto; padding: .05rem .4rem; font-size: .78rem; borde
 .events .session-num { font-size: .85rem; margin-right: .2rem; }
 .as-written { text-transform: none; font-size: .85em; font-weight: 400; }
 .char-card.elsewhere { border-style: dashed; }
-.new-character .elsewhere-toggle { flex-basis: 100%; justify-content: flex-start; gap: .45rem; font-size: .88rem; color: var(--text); }
-.new-character .elsewhere-toggle input { flex: none; margin: 0; }
-.new-character input[type=url] { flex-basis: 100%; }
 .member-head { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; margin: .3rem 0; }
 .member-name { font: 600 1.5rem var(--serif); border-color: transparent; background: none; padding: .1rem .2rem; flex: 1; min-width: 10rem; }
 .member-name:not(:disabled):hover, .member-name:focus { border-color: var(--border); }

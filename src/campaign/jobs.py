@@ -148,7 +148,8 @@ def _transcript(run: Run) -> str:
 
 
 def run_scan(run: Run) -> dict[str, Any]:
-    """A character sheet read from a scan or PDF becomes a new character, owned by whoever uploaded it.
+    """A character sheet read from a scan or PDF becomes a new character, owned by whoever uploaded it, or
+    the sheet of the character in the input whose sheet was kept elsewhere until now.
 
     Claude can look things up in the campaign's reference material while it
     reads, as the uploader sees it (a player's scan doesn't see DM-only material).
@@ -189,21 +190,48 @@ def run_scan(run: Run) -> dict[str, Any]:
         sheet.notes = f"{sheet.notes}\n\n{note}".strip()
     run.check()  # last chance to stop before anything is written
     reason = f"read from {name} (job {run.job['id']})"
-    try:
-        kept = Catalog(s, run.campaign.id).take(sheet, run.job["requested_by"])
-        character_id = s.create_character(kept.model_dump(), run.campaign.id, run.job["requested_by"], reason=reason)
-        inv = Inventory(s, run.campaign, run.job["requested_by"])
-        inv.bring_in(inv.character_holder(character_id), sheet.inventory, sheet.currency, reason=f"{sheet.name}'s, {reason}")
-    except sqlite3.IntegrityError:
-        same = s.find_character(sheet.name, run.campaign)
-        if same is None or not any(e["reason"] == reason for e in s.character_log(same["id"], limit=1000)):
-            raise Permanent(
-                f"this campaign already has a character called {sheet.name}: rename or remove that one, then retry"
-            ) from None
-        character_id = same["id"]  # made by an earlier try of this job, which stopped before it could say so
+    kept = Catalog(s, run.campaign.id).take(sheet, run.job["requested_by"])
+    inv = Inventory(s, run.campaign, run.job["requested_by"])
+    filling = run.input.get("character")
+    if filling is not None:
+        character_id = filling
+        _fill(s, character_id, kept.model_dump(), reason)
+        inv.bring_in_unless_tracked(inv.character_holder(character_id), sheet.inventory, sheet.currency,
+                                    reason=f"{sheet.name}'s, {reason}")
+    else:
+        try:
+            character_id = s.create_character(kept.model_dump(), run.campaign.id, run.job["requested_by"], reason=reason)
+            inv.bring_in(inv.character_holder(character_id), sheet.inventory, sheet.currency,
+                         reason=f"{sheet.name}'s, {reason}")
+        except sqlite3.IntegrityError:
+            same = s.find_character(sheet.name, run.campaign)
+            if same is None or not _made_by(s, same["id"], reason):
+                raise Permanent(
+                    f"this campaign already has a character called {sheet.name}: rename or remove that one, then retry"
+                ) from None
+            character_id = same["id"]  # made by an earlier try of this job, which stopped before it could say so
     s.add_character_file(character_id, run.input["blob"], name)  # kept with the sheet, to check it against
-    run.log.emit("status", f"Made {sheet.name}.")
+    run.log.emit("status", f"Read {sheet.name}'s sheet." if filling is not None else f"Made {sheet.name}.")
     return {"character": character_id, "name": sheet.name, "unreadable": unreadable}
+
+
+def _made_by(s: Store, character_id: int, reason: str) -> bool:
+    return any(e["reason"] == reason for e in s.character_log(character_id, limit=1000))
+
+
+def _fill(s: Store, character_id: int, sheet: dict[str, Any], reason: str) -> None:
+    """The read sheet becomes the sheet of a character whose sheet was kept elsewhere."""
+    ch = s.character(character_id)
+    if ch is None:
+        raise Permanent("the character this scan was for has been removed")
+    if _made_by(s, character_id, reason):
+        return  # an earlier try of this job got this far
+    if ch["sheet"] is not None:
+        raise Permanent(f"{ch['name']} has a sheet here now; read the scan into a new character instead")
+    try:
+        s.update_character(character_id, sheet, reason=reason)
+    except sqlite3.IntegrityError:
+        raise Permanent(f"this campaign already has another character called {sheet['name']}") from None
 
 
 @dataclass(frozen=True)

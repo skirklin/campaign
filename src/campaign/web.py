@@ -94,6 +94,15 @@ class CharacterDetails(BaseModel):
     sheet_url: str | None = None  # "" clears it
 
 
+class CharacterInvite(BaseModel):
+    email: str | None = None  # only this Google account can use it
+    days: int = 7
+
+
+class CharacterPlayer(BaseModel):
+    user_id: int | None  # a member of the campaign; None: nobody here plays them, the table looks after them
+
+
 class CopyCharacter(BaseModel):
     campaign: str
 
@@ -864,7 +873,7 @@ def create_app(
 
     def job_view(job: dict[str, Any]) -> dict[str, Any]:
         keep = ("id", "kind", "state", "attempts", "retry_at", "error", "result", "created_at")
-        return {k: job[k] for k in keep} | {"name": job["input"].get("name"), "session": job["input"].get("session")}
+        return {k: job[k] for k in keep} | {k: job["input"].get(k) for k in ("name", "session", "character")}
 
     def campaign_job(s: Store, c: Campaign, job_id: int) -> dict[str, Any]:
         job = s.job(job_id)
@@ -912,15 +921,21 @@ def create_app(
 
     @app.post("/api/campaigns/{slug}/characters/from-scan", status_code=202)
     def character_from_scan(
-        request: Request, file: UploadFile = File(...), c: Campaign = Depends(reader), s: Store = Depends(store),
+        request: Request, file: UploadFile = File(...), character: int | None = Form(None),
+        c: Campaign = Depends(reader), s: Store = Depends(store),
     ) -> dict[str, Any]:
-        """Make a character from a scan or PDF of a paper sheet. Claude reads it in the background."""
+        """Make a character from a scan or PDF of a paper sheet, or read it in as the sheet of `character`,
+        whose sheet was kept elsewhere. Claude reads it in the background."""
+        if character is not None:
+            ch = sheetless(s, request, character)
+            if ch["campaign_id"] != c.id:
+                raise HTTPException(404, "no such character")
         data, name = file.file.read(sheetscan.MAX_BYTES + 1), file.filename or ""
         try:
             sheetscan.check_upload(data, name)
         except sheetscan.ScanError as err:
             raise HTTPException(422, str(err))
-        return {"job": add_job(request, s, c, "scan", {"blob": s.blobs.put(data), "name": name})}
+        return {"job": add_job(request, s, c, "scan", {"blob": s.blobs.put(data), "name": name, "character": character})}
 
     @app.get("/api/campaigns/{slug}/jobs")
     def list_jobs(kind: str | None = None, c: Campaign = Depends(reader), s: Store = Depends(store)) -> list[dict]:
@@ -1138,6 +1153,28 @@ def create_app(
     def inventory_of(s: Store, request: Request, campaign_id: int) -> Inventory:
         return Inventory(s, viewer(s, request, campaign_id), user_id(request))
 
+    def player_of(s: Store, ch: dict[str, Any]) -> dict[str, Any] | None:
+        """Who plays a character, with sign-in on: {id, email}."""
+        if local or ch["owner_id"] is None:
+            return None
+        u = Accounts(s).user(ch["owner_id"])
+        return {"id": u["id"], "email": u["email"]} if u else None
+
+    def can_assign(s: Store, request: Request, campaign_id: int) -> bool:
+        """Whether this user decides who plays the campaign's characters: its owners, as they manage its members."""
+        if local:
+            return False
+        m = Accounts(s).membership(campaign_id, user_of(request)["id"])
+        return bool(m and m["access"] == "owner")
+
+    def assignable(s: Store, request: Request, character_id: int) -> dict[str, Any]:
+        ch = character_or_404(s, request, character_id)
+        if local:
+            raise HTTPException(404, "sign-in is off, so there are no players to give characters to")
+        if not can_assign(s, request, ch["campaign_id"]):
+            raise HTTPException(403, "only the campaign's owners decide who plays its characters")
+        return ch
+
     def sheet_payload(s: Store, request: Request, ch: dict[str, Any]) -> dict[str, Any]:
         """A character as the current user may see it. Without an in-app sheet, `sheet` and `derived` are None."""
         inv = inventory_of(s, request, ch["campaign_id"])
@@ -1152,6 +1189,7 @@ def create_app(
         return {
             "id": ch["id"], "name": ch["name"], "campaign": campaign_label(s, ch["campaign_id"]),
             "can_edit": ch["can_edit"], "owned": local or ch["owner_id"] is not None, "sheet_url": ch["sheet_url"],
+            "player": player_of(s, ch), "can_assign": can_assign(s, request, ch["campaign_id"]),
             "sheet_source": ch["sheet_source"], "synced_at": ch["synced_at"],
             "dndbeyond": mirrored(s, inv, ch, holder),
             "entity_id": s.link_character(ch["id"]), "copied_from": copied_from,
@@ -1196,6 +1234,7 @@ def create_app(
             "name": ch["name"],
             "campaign": campaign_label(s, ch["campaign_id"]),
             "mine": local or ch["owner_id"] == user_of(request)["id"],
+            "player": player_of(s, ch),
             "in_app": sheet is not None,
             "sheet_source": ch["sheet_source"],
             "sheet_url": ch["sheet_url"],
@@ -1297,15 +1336,17 @@ def create_app(
             raise HTTPException(403, "only the character's owner or the campaign's DM can change it")
         return ch
 
-    @app.post("/api/characters/{character_id}/dndbeyond")
-    def from_dndbeyond(character_id: int, body: DndBeyondImport, request: Request, s: Store = Depends(store)) -> dict:
-        """Mirror a character's sheet from D&D Beyond: fetched if it's public, else from data pasted from there.
-
-        D&D Beyond is the sheet's source from now on; what they carry stays the
-        party inventory's, and the answer says how the two differ.
-        """
+    def sheetless(s: Store, request: Request, character_id: int) -> dict[str, Any]:
+        """A character whose sheet is kept elsewhere, for this user to read a sheet into."""
         ch = for_the_table(s, request, character_id)
-        link = (body.link or ch["sheet_url"] or "").strip()
+        if ch["sheet"] is not None:
+            raise HTTPException(409, f"{ch['name']} already has a sheet here")
+        return ch
+
+    def read_dndbeyond(body: DndBeyondImport, link: str | None = None) -> tuple[CharacterFile, dict[str, Any], str | None]:
+        """A character from D&D Beyond (the file, the data as read, its link): fetched if it's public, else
+        from data pasted from there."""
+        link = (body.link or link or "").strip()
         try:
             url = f"https://www.dndbeyond.com/characters/{dndbeyond.character_id(link)}" if link else None
             if body.data and body.data.strip():
@@ -1318,6 +1359,26 @@ def create_app(
             file, _ = dndbeyond.to_file(data)
         except dndbeyond.DndBeyondError as err:
             raise HTTPException(422, str(err))
+        return file, data, url
+
+    @app.post("/api/campaigns/{slug}/characters/from-dndbeyond", status_code=201)
+    def new_from_dndbeyond(body: DndBeyondImport, request: Request, c: Campaign = Depends(reader),
+                           s: Store = Depends(store)) -> dict[str, Any]:
+        """A new character mirrored from D&D Beyond, carrying what it says they carry."""
+        file, data, url = read_dndbeyond(body)
+        made = create(s, request, file, c.id, "added from D&D Beyond", sheet_url=url)
+        s.mirror_character(made["id"], kept(s, request, c.id, file).model_dump(), url or "", json.dumps(data).encode(), "read from D&D Beyond")
+        return sheet_payload(s, request, character_or_404(s, request, made["id"]))
+
+    @app.post("/api/characters/{character_id}/dndbeyond")
+    def from_dndbeyond(character_id: int, body: DndBeyondImport, request: Request, s: Store = Depends(store)) -> dict:
+        """Mirror a character's sheet from D&D Beyond: fetched if it's public, else from data pasted from there.
+
+        D&D Beyond is the sheet's source from now on; what they carry stays the
+        party inventory's, and the answer says how the two differ.
+        """
+        ch = for_the_table(s, request, character_id)
+        file, data, url = read_dndbeyond(body, ch["sheet_url"])
         first = ch["sheet_source"] != "dndbeyond"
         try:
             s.mirror_character(character_id, kept(s, request, ch["campaign_id"], file).model_dump(), url or "",
@@ -1373,6 +1434,45 @@ def create_app(
             raise HTTPException(422, str(err))
         campaign_id = campaign_for_new_character(s, request, campaign or None)
         return create(s, request, sheet, campaign_id, f"imported {file.filename}")
+
+    @app.post("/api/characters/{character_id}/import")
+    def import_into(character_id: int, request: Request, file: UploadFile = File(...),
+                    s: Store = Depends(store)) -> dict[str, Any]:
+        """A character file becomes the sheet of a character whose sheet was kept elsewhere. What it says they
+        carry comes in unless the party's inventory already tracks something of theirs."""
+        ch = sheetless(s, request, character_id)
+        try:
+            sheet = CharacterFile.model_validate_json(file.file.read())
+        except ValidationError as err:
+            raise HTTPException(422, str(err))
+        reason = f"imported {file.filename}"
+        payload = save(s, request, ch, kept(s, request, ch["campaign_id"], sheet), reason)
+        inv = inventory_of(s, request, ch["campaign_id"])
+        if inv.bring_in_unless_tracked(inv.character_holder(character_id), sheet.inventory, sheet.currency,
+                                       reason=f"{sheet.name}'s, {reason}"):
+            payload = sheet_payload(s, request, character_or_404(s, request, character_id))
+        return payload
+
+    @app.put("/api/characters/{character_id}/player")
+    def set_player(character_id: int, body: CharacterPlayer, request: Request, s: Store = Depends(store)) -> dict:
+        """Give a character to a member of the campaign to play, or to nobody (the table's)."""
+        ch = assignable(s, request, character_id)
+        if body.user_id is not None and Accounts(s).membership(ch["campaign_id"], body.user_id) is None:
+            raise HTTPException(422, "only someone in the campaign can play one of its characters")
+        s.set_character_owner(character_id, body.user_id)
+        return sheet_payload(s, request, character_or_404(s, request, character_id))
+
+    @app.post("/api/characters/{character_id}/invite", status_code=201)
+    def invite_player(character_id: int, body: CharacterInvite, request: Request, s: Store = Depends(store)) -> dict:
+        """An invite link to the campaign, as a player, for whoever will play this character."""
+        ch = assignable(s, request, character_id)
+        try:
+            invite, token = Accounts(s).create_invite(
+                ch["campaign_id"], "player", "viewer", email=body.email or None, created_by=user_of(request)["id"],
+                days=body.days, character_id=character_id)
+        except ValueError as err:
+            raise HTTPException(422, str(err))
+        return {"invite": invite, "url": invite_url(token)}
 
     @app.post("/api/characters/{character_id}/copy", status_code=201)
     def copy_character(character_id: int, body: CopyCharacter, request: Request, s: Store = Depends(store)) -> dict:
