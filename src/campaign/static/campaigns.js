@@ -525,7 +525,7 @@ export async function sessionView(slug, number) {
       h("span.session-nav", page(d.previous, "← Previous"), page(d.next, "Next →"))),
     h("h1", s.kind === "recap" ? s.title || `Recap ${s.number}` : name.heading(s.number)),
     (s.kind === "recap" || s.played_on) && h("p.muted", [s.kind === "recap"
-      ? (s.covers ? `A recap of about ${s.covers} sessions` : "A recap") : "", s.played_on ? `played ${s.played_on}` : ""]
+      ? (s.covers > 1 ? `A recap of about ${s.covers} sessions` : "A recap") : "", s.played_on ? `played ${s.played_on}` : ""]
       .filter(Boolean).join(" · ")),
     h("section.card", h("h2", "Recap"), recap(s, wiki)),
     journal,
@@ -581,7 +581,7 @@ async function sessionsTab(c) {
       h("div.session-link-head",
         h("span.session-num", `#${s.number}`),
         h("strong", s.title || "(untitled)"),
-        h("span.muted.small", s.kind === "recap" ? (s.covers ? `~${s.covers} sessions` : "recap") : s.played_on || "")),
+        h("span.muted.small", s.kind === "recap" && s.covers > 1 ? `~${s.covers} sessions` : s.played_on || "")),
       s.summary && h("p.session-gist", s.summary))),
   );
   // What the book set up before play, if anything was logged for it.
