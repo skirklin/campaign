@@ -547,6 +547,64 @@ def test_a_sheet_mirrored_from_dndbeyond(client, monkeypatch):
     assert client.delete(f"/api/characters/{cid}/dndbeyond").json()["sheet_source"] == "app"
 
 
+def test_a_new_character_from_dndbeyond(client, monkeypatch):
+    """Importing from D&D Beyond makes the character there, mirrored, carrying what it says they carry."""
+    from campaign import dndbeyond
+
+    client.post("/api/campaigns", json={"name": "Odyssey"})
+    assert client.post("/api/campaigns/odyssey/characters/from-dndbeyond", json={}).status_code == 422
+    monkeypatch.setattr(dndbeyond, "fetch", lambda link, timeout=15: dndbeyond.parse(DDB.read_text()))
+    r = client.post("/api/campaigns/odyssey/characters/from-dndbeyond",
+                    json={"link": "https://www.dndbeyond.com/profile/x/characters/123456"})
+    assert r.status_code == 201, r.text
+    r = r.json()
+    assert r["sheet_source"] == "dndbeyond" and r["sheet_url"] == "https://www.dndbeyond.com/characters/123456"
+    assert r["sheet"]["classes"][0]["name"] == "Fighter" and r["inventory"]["purse"]["gp"] == 120
+    assert r["dndbeyond"]["differences"]["missing"] == []  # what it carries came in with it
+    # The same character again is a name already taken.
+    assert client.post("/api/campaigns/odyssey/characters/from-dndbeyond", json={"data": DDB.read_text()}).status_code == 409
+
+
+def test_reading_a_sheet_into_a_character_kept_elsewhere(client, monkeypatch):
+    """A character added without a sheet can take one later: a character file, or a scan."""
+    from test_jobs import scan_client
+
+    client.post("/api/campaigns", json={"name": "Strahd"})
+    new = lambda name: client.post("/api/characters", json={"name": name, "campaign": "strahd", "in_app": False}).json()
+    brannoc = new("Brannoc")
+    # A file: its sheet and name become theirs; they carried nothing yet, so its things come in too.
+    r = client.post(f"/api/characters/{brannoc['id']}/import", files={"file": ("b.json", EXAMPLE.read_bytes())})
+    assert r.status_code == 200, r.text
+    r = r.json()
+    assert r["name"] == "Brannoc Ashvale" and r["sheet_source"] == "app" and r["entity_id"] == brannoc["entity_id"]
+    assert len(r["inventory"]["items"]) == 5 and r["inventory"]["purse"]["gp"] == 38
+    assert client.post(f"/api/characters/{brannoc['id']}/import",
+                       files={"file": ("b.json", EXAMPLE.read_bytes())}).status_code == 409  # has a sheet now
+
+    # What the party already tracks for them stays, and the file's things don't come in on top.
+    other = new("Other")
+    holder = other["inventory"]["holder"]
+    client.post("/api/campaigns/strahd/inventory/items", json={"name": "Lantern", "holder": holder})
+    data = EXAMPLE.read_text().replace("Brannoc Ashvale", "Other")
+    r = client.post(f"/api/characters/{other['id']}/import", files={"file": ("o.json", data.encode())}).json()
+    assert r["sheet"] and [i["name"] for i in r["inventory"]["items"]] == ["Lantern"]
+
+    # A scan, read in the background into the character it's for.
+    scan_client(monkeypatch)
+    ireth = new("Ireth")
+    assert client.post("/api/campaigns/strahd/characters/from-scan", files={"file": ("i.pdf", b"%PDF-1.7")},
+                       data={"character": brannoc["id"]}).status_code == 409  # has a sheet already
+    r = client.post("/api/campaigns/strahd/characters/from-scan", files={"file": ("ireth.pdf", b"%PDF-1.7")},
+                    data={"character": ireth["id"]})
+    assert r.status_code == 202
+    job = wait_for(client, r.json()["job"])
+    assert job["state"] == "done" and job["character"] == ireth["id"] and job["result"]["character"] == ireth["id"], job
+    body = client.get(f"/api/characters/{ireth['id']}").json()
+    assert body["sheet"]["classes"][0]["name"] == "Wizard" and body["inventory"]["purse"]["gp"] == 12
+    assert [f["name"] for f in body["files"]] == ["ireth.pdf"]
+    assert len(client.get("/api/campaigns/strahd/characters").json()) == 3  # no new character
+
+
 def test_dndbeyond_fetch_says_what_went_wrong(monkeypatch):
     import io
     import urllib.error

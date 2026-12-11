@@ -561,14 +561,14 @@ def test_the_schema_is_made_whole_and_the_deployed_database_brought_up_to_it(tmp
     conv = s.create_conversation(camp, None, "Prep")
     w = World(s, camp)
     fact = w.record(w.ensure_entity("Sydon", "npc")["id"], "Sydon rules the storms.", w.start_run("chat"), 0)["id"]
-    # The deployment as it stands: version 25, before a book fact could be moved.
-    s.conn.executescript("ALTER TABLE facts DROP COLUMN moved; PRAGMA user_version = 25;")
+    # The deployment as it stands: version 26, before an invite could be for a character.
+    s.conn.executescript("ALTER TABLE invites DROP COLUMN character_id; PRAGMA user_version = 26;")
     s.close()
     s = Store(db)
     assert s.schema_version == SCHEMA_VERSION
     assert s.conversation(conv)["title"] == "Prep"  # what was there stays
-    assert tuple(s.conn.execute("SELECT statement, moved FROM facts WHERE id = ?", (fact,)).fetchone()) == (
-        "Sydon rules the storms.", 0)
+    assert s.conn.execute("SELECT statement FROM facts WHERE id = ?", (fact,)).fetchone()[0] == "Sydon rules the storms."
+    assert "character_id" in {r[1] for r in s.conn.execute("PRAGMA table_info(invites)")}
     assert list((tmp_path / "backups").glob(f"campaign-*-pre-v{SCHEMA_VERSION}.db"))
     s.close()
     assert Store(db).schema_version == SCHEMA_VERSION  # reopening changes nothing

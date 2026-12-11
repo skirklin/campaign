@@ -12,8 +12,9 @@ A membership has two parts:
 
 People join by invite link. An invite grants a role and access in one
 campaign (or, for admins, just access to the app), expires, has a use
-limit, and can be tied to one Google account. Only a hash of its token is
-stored.
+limit, and can be tied to one Google account. An invite can also be for a
+character in the campaign: whoever uses it plays that character. Only a hash
+of its token is stored.
 """
 
 from __future__ import annotations
@@ -160,8 +161,17 @@ class Accounts:
     def create_invite(
         self, campaign_id: int | None, role: str | None = "player", access: str | None = "viewer",
         email: str | None = None, created_by: int | None = None, days: int = 7, max_uses: int = 1,
+        character_id: int | None = None,
     ) -> tuple[dict[str, Any], str]:
-        """Returns the invite and its token. The token is never stored, so show it now."""
+        """Returns the invite and its token. The token is never stored, so show it now.
+
+        An invite for a character (in the campaign) makes whoever uses it its player; one person uses it.
+        """
+        if character_id is not None:
+            row = self.conn.execute("SELECT campaign_id FROM characters WHERE id = ?", (character_id,)).fetchone()
+            if campaign_id is None or row is None or row["campaign_id"] != campaign_id:
+                raise ValueError("that character isn't in this campaign")
+            max_uses = 1
         if campaign_id is not None and (role not in ("dm", "player") or access not in ("editor", "viewer")):
             raise ValueError("role is dm or player; access is editor or viewer")
         if not 1 <= days <= 90 or not 1 <= max_uses <= 100:
@@ -171,17 +181,18 @@ class Accounts:
         with self.conn:
             invite_id = self.conn.execute(
                 "INSERT INTO invites (token_hash, campaign_id, role, access, email, created_by, created_at,"
-                " expires_at, max_uses) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " expires_at, max_uses, character_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (_hash(token), campaign_id, role if campaign_id else None, access if campaign_id else None,
-                 email.strip().lower() if email else None, created_by, now(), expires, max_uses),
+                 email.strip().lower() if email else None, created_by, now(), expires, max_uses, character_id),
             ).lastrowid
         return self.invite(invite_id), token
 
     def invite(self, invite_id: int) -> dict[str, Any] | None:
         row = self.conn.execute(
             "SELECT i.id, i.campaign_id, i.role, i.access, i.email, i.created_by, i.created_at, i.expires_at,"
-            " i.max_uses, i.uses, i.revoked, c.slug, c.name AS campaign_name FROM invites i"
-            " LEFT JOIN campaigns c ON c.id = i.campaign_id WHERE i.id = ?",
+            " i.max_uses, i.uses, i.revoked, i.character_id, ch.name AS character_name, c.slug, c.name AS campaign_name"
+            " FROM invites i LEFT JOIN campaigns c ON c.id = i.campaign_id"
+            " LEFT JOIN characters ch ON ch.id = i.character_id WHERE i.id = ?",
             (invite_id,),
         ).fetchone()
         return dict(row) if row else None
@@ -190,7 +201,8 @@ class Accounts:
         """Unused, unexpired, unrevoked invites for a campaign (or app-only ones when None)."""
         rows = self.conn.execute(
             "SELECT i.id, i.role, i.access, i.email, i.created_at, i.expires_at, i.max_uses, i.uses,"
-            " u.email AS created_by FROM invites i LEFT JOIN users u ON u.id = i.created_by"
+            " i.character_id, ch.name AS character_name, u.email AS created_by FROM invites i"
+            " LEFT JOIN users u ON u.id = i.created_by LEFT JOIN characters ch ON ch.id = i.character_id"
             " WHERE i.campaign_id IS ? AND i.revoked = 0 AND i.uses < i.max_uses AND i.expires_at > ?"
             " ORDER BY i.id DESC",
             (campaign_id, now()),
@@ -218,15 +230,22 @@ class Accounts:
         return inv
 
     def redeem(self, token: str, email: str) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Use an invite as `email`: create the user if new and add the membership.
+        """Use an invite as `email`: create the user if new, add the membership, and give them the
+        invite's character to play.
 
         Using a link you've already used, for a campaign you're already in,
-        changes nothing and doesn't count as a use.
+        changes nothing and doesn't count as a use. A member given a link for a
+        character still takes the character.
         """
         row = self.conn.execute("SELECT id FROM invites WHERE token_hash = ?", (_hash(token),)).fetchone()
         inv = self.invite(row["id"]) if row else None
         user = self.user_by_email(email)
         if inv and user and inv["campaign_id"] and self.membership(inv["campaign_id"], user["id"]):
+            if inv["character_id"] is not None:
+                try:
+                    self._use(self.check_invite(token, email), user)
+                except InviteError:
+                    pass  # theirs already, or not to be had; they're in the campaign either way
             return user, inv
         inv = self.check_invite(token, email)
         if inv["campaign_id"] is None and user is not None:
@@ -234,9 +253,14 @@ class Accounts:
         user = user or self.create_user(email)
         if inv["campaign_id"] is not None:
             self.add_member(inv["campaign_id"], user["id"], inv["role"], inv["access"])
+        self._use(inv, user)
+        return user, inv
+
+    def _use(self, inv: dict[str, Any], user: dict[str, Any]) -> None:
         with self.conn:
             self.conn.execute("UPDATE invites SET uses = uses + 1 WHERE id = ?", (inv["id"],))
-        return user, inv
+            if inv["character_id"] is not None:
+                self.conn.execute("UPDATE characters SET owner_id = ? WHERE id = ?", (user["id"], inv["character_id"]))
 
 
 def at_least(access: str, needed: str) -> bool:

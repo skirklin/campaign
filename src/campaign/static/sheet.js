@@ -55,12 +55,14 @@ export function characterCard(c) {
   if (!c.in_app) {
     return h("a.card.char-card.elsewhere", { href: `#/characters/${c.id}` },
       h("strong", c.name),
-      h("span.muted", sheetPlace(c.sheet_url)));
+      h("span.muted", sheetPlace(c.sheet_url)),
+      c.player && h("span.muted.small", c.player.email));
   }
   return h("a.card.char-card", { href: `#/characters/${c.id}` },
     h("strong", c.name),
     h("span.muted", [c.species, c.summary].filter(Boolean).join(" · ") || "—"),
     hpBar(c.hp),
+    c.player && h("span.muted.small", c.player.email),
   );
 }
 
@@ -75,41 +77,251 @@ function sheetPlace(url) {
   }
 }
 
-// Create or import a character in `campaign`. A character can keep their sheet elsewhere (D&D Beyond,
-// paper): then the app tracks what they carry, not the sheet.
-export function newCharacterForm(campaign) {
-  const nameInput = h("input", { placeholder: "New character name", required: true, "aria-label": "Character name" });
-  const urlInput = h("input", { type: "url", placeholder: "Link to their sheet (optional), e.g. on D&D Beyond",
-    "aria-label": "Link to their sheet", hidden: true });
-  const elsewhere = h("input", { type: "checkbox", onchange: () => (urlInput.hidden = !elsewhere.checked) });
-  const slug = () => campaign.slug;
-  const open = (r) => (location.hash = `#/characters/${r.id}`);
-  const fileInput = h("input", {
-    type: "file", accept: ".json,application/json", hidden: true,
-    onchange: async () => {
-      const fd = new FormData();
-      fd.append("file", fileInput.files[0]);
-      fd.append("campaign", slug());
-      try {
-        open(await api("POST", "/api/characters/import", fd));
-      } catch (err) {
-        toast(err.message, true);
-      }
-    },
-  });
-  return h("form.inline-form.new-character", {
+// -- adding a character, and reading in a sheet ------------------------------------
+// A character is created here (a blank sheet, named as it's made) or imported: read from D&D Beyond,
+// a scan, a character file or another campaign, or added with their sheet kept elsewhere (paper)
+// so the app tracks what they carry. One kept elsewhere can have its sheet read in later, the same ways.
+
+// The party page's two ways to add one. scan(file) starts reading a scan into a new character;
+// copyable: the user's characters in other campaigns.
+export function addCharacter(campaign, { scan, copyable = [] }) {
+  const panels = {
+    create: () => createForm(campaign),
+    import: () => h("div.add-flow-panel",
+      importOptions({ campaign }, {
+        scan,
+        extra: [copyable.length > 0 && copyOption(campaign, copyable), elsewhereOption(campaign)],
+      })),
+  };
+  const body = h("div.add-flow-body");
+  const buttons = {};
+  let showing = null;
+  const show = (which) => {
+    showing = showing === which ? null : which;
+    for (const [k, b] of Object.entries(buttons)) b.setAttribute("aria-pressed", String(k === showing));
+    body.replaceChildren(showing ? panels[showing]() : "");
+    body.querySelector("input:not([type=file])")?.focus();
+  };
+  buttons.create = h("button.primary", { type: "button", onclick: () => show("create") }, "+ Create a character");
+  buttons.import = h("button", { type: "button", onclick: () => show("import") }, "Import a character");
+  return h("section.add-flow", h("div.add-flow-buttons", buttons.create, buttons.import), body);
+}
+
+const openCharacter = (r) => (location.hash = `#/characters/${r.id}`);
+
+// A new, blank sheet: its name is the one thing it needs.
+function createForm(campaign) {
+  const name = h("input", { placeholder: "Their name", required: true, "aria-label": "Character name" });
+  return h("form.add-flow-panel.create-character", {
     onsubmit: async (e) => {
       e.preventDefault();
+      const btn = e.target.querySelector("button[type=submit]");
+      busy(btn, true);
       try {
-        open(await api("POST", "/api/characters", { name: nameInput.value.trim(), campaign: slug(),
-          in_app: !elsewhere.checked, sheet_url: elsewhere.checked ? urlInput.value.trim() : "" }));
+        openCharacter(await api("POST", "/api/characters", { name: name.value.trim(), campaign: campaign.slug }));
       } catch (err) {
         toast(err.message, true);
       }
+      busy(btn, false);
     },
-  }, nameInput, h("button.primary", { type: "submit" }, "Create"),
-    h("button", { type: "button", onclick: () => fileInput.click() }, "Import JSON…"), fileInput,
-    h("label.mini.elsewhere-toggle", elsewhere, "Their sheet is kept elsewhere (D&D Beyond, paper)"), urlInput);
+  },
+    h("div.inline-form", name, h("button.primary", { type: "submit" }, "Create")),
+    h("p.muted.small", "A blank sheet, filled in here: its numbers work themselves out as you go."));
+}
+
+// The ways to read in a sheet: into a new character (target {campaign}), or into one whose sheet is kept
+// elsewhere (target {character}, its page's data). scan(file) starts reading a scan; extra: more options.
+function importOptions(target, { scan, extra = [] }) {
+  const ch = target.character;
+  const done = ch ? () => rerender(ch.id) : openCharacter;
+  return h("div.import-options", ddbOption(target, done), scanOption(scan), fileOption(target, done), extra);
+}
+
+function option(title, about, ...body) {
+  return h("div.import-option", h("h3", title), about && h("p.muted.small", about), ...body);
+}
+
+function ddbOption(target, done) {
+  const ch = target.character;
+  const link = h("input", { type: "url", value: ch && ddbId(ch.sheet_url) ? ch.sheet_url : "",
+    placeholder: "https://www.dndbeyond.com/characters/…", "aria-label": "D&D Beyond link" });
+  const url = ch ? `/api/characters/${ch.id}/dndbeyond` : `/api/campaigns/${target.campaign.slug}/characters/from-dndbeyond`;
+  const read = async (btn, body) => {
+    busy(btn, true);
+    try {
+      done(await api("POST", url, body));
+    } catch (err) {
+      toast(err.message, true);
+    }
+    busy(btn, false);
+  };
+  const dataLink = h("span");
+  const box = h("textarea", { rows: 4, placeholder: "Paste everything the page shows, from { to }", "aria-label": "D&D Beyond data" });
+  const sync = () => {
+    const id = ddbId(link.value);
+    dataLink.replaceChildren(id ? h("a", { href: ddbData(id), target: "_blank", rel: "noopener" }, "its data")
+      : "its data (put their link above to get it)");
+  };
+  link.addEventListener("input", sync);
+  sync();
+  return option("From D&D Beyond",
+    "Their sheet stays on D&D Beyond: it's read in now, and again whenever you refresh it.",
+    h("div.inline-form", link, h("button.primary", { type: "button",
+      onclick: (e) => (link.value.trim() ? read(e.currentTarget, { link: link.value.trim() })
+        : toast("Put their D&D Beyond link in first", true)) }, "Read it")),
+    h("details.ddb-paste",
+      h("summary.small", "Not public on D&D Beyond? Paste its data"),
+      h("p.small.muted", "Someone who can see the character on D&D Beyond (signed in there) opens ", dataLink,
+        ", selects all, copies and pastes it here. Nothing is signed in from the app."),
+      box,
+      h("button", { type: "button", onclick: (e) => box.value.trim()
+        && read(e.currentTarget, { link: link.value.trim() || null, data: box.value }) }, "Read pasted data")));
+}
+
+function scanOption(scan) {
+  const file = h("input", { type: "file", accept: ".pdf,.png,.jpg,.jpeg,.webp", hidden: true });
+  const btn = h("button", { type: "button", onclick: () => file.click() }, "Choose a scan or PDF…");
+  file.addEventListener("change", async () => {
+    if (!file.files[0]) return;
+    busy(btn, true);
+    try {
+      await scan(file.files[0]);
+    } catch (err) {
+      toast(err.message, true);
+    }
+    busy(btn, false);
+    file.value = "";
+  });
+  return option("From a paper sheet",
+    "A photo or PDF of it. The assistant reads it into a sheet you can then correct; it takes a minute or two "
+      + "and carries on if you leave the page.", h("p", btn, file));
+}
+
+function fileOption(target, done) {
+  const ch = target.character;
+  const file = h("input", { type: "file", accept: ".json,application/json", hidden: true });
+  const btn = h("button", { type: "button", onclick: () => file.click() }, "Choose a character file…");
+  file.addEventListener("change", async () => {
+    if (!file.files[0]) return;
+    const fd = new FormData();
+    fd.append("file", file.files[0]);
+    if (!ch) fd.append("campaign", target.campaign.slug);
+    busy(btn, true);
+    try {
+      done(await api("POST", ch ? `/api/characters/${ch.id}/import` : "/api/characters/import", fd));
+    } catch (err) {
+      toast(err.message, true);
+    }
+    busy(btn, false);
+    file.value = "";
+  });
+  return option("From a character file", "One exported from this app (Export, on a sheet), with what they carry.",
+    h("p", btn, file));
+}
+
+function copyOption(campaign, copyable) {
+  const pick = h("select", { "aria-label": "Character to copy" },
+    copyable.map((x) => h("option", { value: x.id }, `${x.name} (${x.campaign.name})`)));
+  return option("From another campaign", "One of yours, as a separate copy that changes on its own.",
+    h("div.inline-form", pick, h("button", { type: "button", onclick: async (e) => {
+      const b = e.currentTarget;
+      busy(b, true);
+      try {
+        openCharacter(await api("POST", `/api/characters/${pick.value}/copy`, { campaign: campaign.slug }));
+      } catch (err) {
+        toast(err.message, true);
+      }
+      busy(b, false);
+    } }, "Copy here")));
+}
+
+// No sheet in the app: what they carry is tracked, and their sheet can be read in later.
+function elsewhereOption(campaign) {
+  const name = h("input", { placeholder: "Their name", required: true, "aria-label": "Character name" });
+  const url = h("input", { type: "url", placeholder: "Link to their sheet (optional)", "aria-label": "Link to their sheet" });
+  return option("Keep their sheet elsewhere",
+    "On paper or another site. The app tracks what they carry; their sheet can be read in later.",
+    h("form.inline-form", {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        try {
+          openCharacter(await api("POST", "/api/characters", { name: name.value.trim(), campaign: campaign.slug,
+            in_app: false, sheet_url: url.value.trim() }));
+        } catch (err) {
+          toast(err.message, true);
+        }
+      },
+    }, name, url, h("button", { type: "submit" }, "Add")));
+}
+
+// For a character whose sheet is kept elsewhere: a blank sheet here, keeping what they carry.
+function blankOption(data) {
+  return option("Start a blank sheet here", "Filled in by hand from now on; what they carry stays as it is.",
+    h("p", h("button", { type: "button", onclick: async (e) => {
+      const b = e.currentTarget;
+      busy(b, true);
+      try {
+        await api("POST", `/api/characters/${data.id}/sheet`);
+        rerender(data.id);
+      } catch (err) {
+        toast(err.message, true);
+        busy(b, false);
+      }
+    } }, "Start a sheet")));
+}
+
+// -- who plays them ---------------------------------------------------------------------
+// The campaign's owners give a character to a member, or to nobody (then the table looks after it),
+// or make an invite: whoever takes it joins as a player and plays them.
+export function playerLine(data) {
+  if (!data.can_assign) return data.player ? h("p.muted.small.player-line", `Played by ${data.player.email}`) : "";
+  const box = h("div.player-line");
+  const set = async (userId) => {
+    try {
+      await api("PUT", `/api/characters/${data.id}/player`, { user_id: userId });
+      rerender(data.id);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  const closed = () => box.replaceChildren(h("p.muted.small",
+    data.player ? `Played by ${data.player.email}` : "Nobody here plays them: the table looks after what they carry.",
+    " ", h("button.link.keep-enabled.accent", { type: "button", onclick: open }, "Change")));
+  const open = async () => {
+    let members;
+    try {
+      members = (await api("GET", `/api/campaigns/${data.campaign.slug}/members`)).members;
+    } catch (err) {
+      toast(err.message, true);
+      return;
+    }
+    const pick = h("select", { "aria-label": "Who plays them", onchange: (e) => set(e.target.value ? Number(e.target.value) : null) },
+      h("option", { value: "" }, "Nobody: the table's"),
+      members.map((m) => h("option", { value: m.user_id, selected: m.user_id === data.player?.id }, m.email)));
+    const email = h("input", { type: "email", placeholder: "Their Google account (optional)", "aria-label": "Email" });
+    const result = h("div");
+    const invite = h("form.inline-form", {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        try {
+          const r = await api("POST", `/api/characters/${data.id}/invite`, { email: email.value.trim() || null });
+          const link = h("input", { value: r.url, readonly: true, "aria-label": "Invite link", onfocus: (ev) => ev.target.select() });
+          result.replaceChildren(
+            h("p.small", `Send this link. Whoever takes it joins as a player and plays ${data.name}. It's shown only once.`),
+            h("div.invite-link", link, h("button", { type: "button",
+              onclick: () => navigator.clipboard.writeText(r.url).then(() => toast("Copied"), () => link.select()) }, "Copy")));
+        } catch (err) {
+          toast(err.message, true);
+        }
+      },
+    }, email, h("button", { type: "submit" }, "Make an invite link"));
+    box.replaceChildren(h("div.card.player-panel",
+      h("label.field", h("span", "Played by"), pick),
+      h("h3", "Or invite someone new to play them"), invite, result,
+      h("div.actions", h("button", { type: "button", onclick: closed }, "Done"))));
+  };
+  closed();
+  return box;
 }
 
 function hpBar(hp) {
@@ -132,7 +344,8 @@ export async function sheetView(id) {
 }
 
 export class SheetView {
-  constructor({ id, campaign, can_edit, entity_id, copied_from, sheet, derived, spells, spellcasting, log, files, inventory }) {
+  constructor({ id, campaign, can_edit, entity_id, copied_from, sheet, derived, spells, spellcasting, log, files, inventory,
+    player, can_assign }) {
     this.id = id;
     this.campaign = campaign;
     this.entityId = entity_id;
@@ -145,6 +358,9 @@ export class SheetView {
     this.log = log;
     this.files = files || [];
     this.inventory = inventory;  // what they carry and their purse, in the party's inventory
+    this.player = player;  // who plays them (with sign-in on), and whether this user decides that
+    this.canAssign = can_assign;
+    this.playerEl = playerLine({ id, name: sheet.name, campaign, player, can_assign });
     this.reasons = new Set();
     this.queue = Promise.resolve();
     this.sections = {};
@@ -296,7 +512,7 @@ export class SheetView {
       id: this.id, campaign: this.campaign, can_edit: this.canEdit, entity_id: this.entityId,
       copied_from: this.copiedFrom, sheet: this.sheet, derived: this.derived, spells: this.spellInfo,
       spellcasting: this.spellcasting, log: this.log,
-      files: this.files, inventory: this.inventory,
+      files: this.files, inventory: this.inventory, player: this.player, can_assign: this.canAssign,
     };
   }
 
@@ -459,6 +675,7 @@ export class SheetView {
         this.copiedFrom && [" · copied from ", this.copiedFrom.id
           ? h("a", { href: `#/characters/${this.copiedFrom.id}` }, `${this.copiedFrom.name} (${this.copiedFrom.campaign.name})`)
           : `${this.copiedFrom.name} (${this.copiedFrom.campaign.name})`]),
+      this.playerEl,
       this.filesLine(),
       h("div.identity",
         this.field("species", { label: "Species" }),
@@ -977,15 +1194,15 @@ function humanPath(path) {
   return path.replace(/\.\d+\./g, " ").replace(/\./g, " ");
 }
 
-// A character whose sheet is kept outside the app: who they are, where their sheet is, and what they
-// carry in the party's inventory. Starting a sheet here keeps everything they carry.
-function memberView(data) {
+// A character whose sheet is kept outside the app: who they are, who plays them, where their sheet is,
+// what they carry in the party's inventory, and the ways to read their sheet in (what they carry stays).
+async function memberView(data) {
   const base = `/api/characters/${data.id}`;
-  const reload = async () => document.getElementById("view").replaceChildren(await sheetView(data.id));
+  const slug = data.campaign.slug;
   const change = async (body) => {
     try {
       await api("PATCH", base, body);
-      reload();
+      rerender(data.id);
     } catch (err) {
       toast(err.message, true);
     }
@@ -994,33 +1211,57 @@ function memberView(data) {
     onchange: (e) => e.target.value.trim() && change({ name: e.target.value.trim() }) });
   const url = h("input", { type: "url", value: data.sheet_url || "", placeholder: "Link to their sheet, e.g. on D&D Beyond",
     "aria-label": "Link to their sheet", disabled: !data.can_edit, onchange: (e) => change({ sheet_url: e.target.value.trim() }) });
-  const inventory = new InventoryView(data.campaign.slug, { focus: data.inventory.holder });
-  return h("section.page.member",
-    h("p", h("a", { href: `#/campaigns/${data.campaign.slug}/party` }, `← ${data.campaign.name}`)),
+  const inventory = new InventoryView(slug, { focus: data.inventory.holder });
+  const canReadIn = data.can_edit || !data.owned;
+  const page = h("section.page.member");
+  // Scans being read into this character carry on in the background; they show here until done.
+  const jobsBox = h("div");
+  let jobs = null;
+  const scanJobs = async (initial) => {
+    const { jobList } = await import("./campaigns.js");
+    jobs ||= jobList({ slug }, "scan", initial, page, {
+      anyone: true, only: (job) => job.character === data.id,
+      title: (job) => `Reading ${job.name}`, result: () => h("span"), onFinish: () => rerender(data.id),
+    });
+    jobsBox.replaceChildren(jobs.el);
+    return jobs;
+  };
+  if (canReadIn) {
+    const running = (await api("GET", `/api/campaigns/${slug}/jobs?kind=scan`))
+      .filter((j) => j.character === data.id && j.state !== "done" && j.state !== "cancelled");
+    if (running.length) await scanJobs(running);
+  }
+  const scan = async (file) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("character", data.id);
+    const r = await api("POST", `/api/campaigns/${slug}/characters/from-scan`, fd);
+    (await scanJobs([])).watch({ id: r.job });
+  };
+  page.append(
+    h("p", h("a", { href: `#/campaigns/${slug}/party` }, `← ${data.campaign.name}`)),
     h("div.member-head", name,
       data.sheet_url && h("a.button", { href: data.sheet_url, target: "_blank", rel: "noopener" }, `${sheetPlace(data.sheet_url)} ↗`)),
+    playerLine(data),
     h("p.muted", "Their sheet is kept outside the app, so it's not here: what they carry is, in the party's inventory.",
       data.owned ? "" : " Nobody here plays them, so anyone in the campaign can look after what they carry."),
     data.can_edit && h("label.field", h("span", "Where their sheet is"), url),
-    (data.can_edit || !data.owned) && readFromDndBeyond(data),
+    canReadIn && h("section.card.read-in",
+      h("h2", "Import their sheet"),
+      h("p.muted.small", `Bring ${data.name}'s sheet into the app. What the party's inventory has for them stays; `
+        + "if it has nothing yet, what the sheet says they carry comes in."),
+      jobsBox,
+      importOptions({ character: data }, { scan, extra: [data.can_edit && blankOption(data)] })),
     inventory.el,
-    h("p.small", h("a", { href: `#/campaigns/${data.campaign.slug}/entity/${data.entity_id}` }, "In the world")),
+    h("p.small", h("a", { href: `#/campaigns/${slug}/entity/${data.entity_id}` }, "In the world")),
     data.can_edit && h("div.actions",
-      h("button", { onclick: async () => {
-        if (!confirm(`Start a sheet for ${data.name} here? What they carry stays as it is.`)) return;
-        try {
-          await api("POST", `${base}/sheet`);
-          reload();
-        } catch (err) {
-          toast(err.message, true);
-        }
-      } }, "Start a sheet here instead"),
       h("button.danger", { onclick: async () => {
         if (!confirm(`Remove ${data.name}? What they carry goes back to the party's things.`)) return;
         await api("DELETE", base);
-        location.hash = `#/campaigns/${data.campaign.slug}/party`;
+        location.hash = `#/campaigns/${slug}/party`;
       } }, "Remove")),
   );
+  return page;
 }
 
 // -- D&D Beyond -----------------------------------------------------------------------
@@ -1057,18 +1298,6 @@ function pasteBox(data) {
       ", selects all, copies and pastes it here. Nothing is signed in from the app."),
     box,
     h("button", { onclick: () => box.value.trim() && readDndBeyond(data, { data: box.value }) }, "Read pasted data"));
-}
-
-// On the page of a character whose sheet is kept elsewhere: start mirroring it from D&D Beyond.
-function readFromDndBeyond(data) {
-  const id = ddbId(data.sheet_url);
-  return h("div.play-block.ddb",
-    h("div.block-head", h("h2", "From D&D Beyond"),
-      h("span.muted.small", "its numbers here, kept up to date by hand")),
-    id ? h("button.primary", { onclick: (e) => { const b = e.currentTarget; busy(b, true); readDndBeyond(data, {}).finally(() => busy(b, false)); } },
-      "Read their sheet from D&D Beyond")
-      : h("p.small.muted", "Put their D&D Beyond link above to read their sheet from there."),
-    id && pasteBox(data));
 }
 
 // Above a mirrored sheet: where it's from, refreshing it, and how what it carries differs from here.

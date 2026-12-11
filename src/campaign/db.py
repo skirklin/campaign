@@ -269,7 +269,8 @@ CREATE TABLE invites (
     expires_at   TEXT NOT NULL,
     max_uses     INTEGER NOT NULL DEFAULT 1,
     uses         INTEGER NOT NULL DEFAULT 0,
-    revoked      INTEGER NOT NULL DEFAULT 0
+    revoked      INTEGER NOT NULL DEFAULT 0,
+    character_id INTEGER REFERENCES characters(id) ON DELETE CASCADE  -- whoever uses it plays this character
 );
 
 -- A character is a member of one campaign's party: the same character as a
@@ -482,7 +483,7 @@ CREATE INDEX inventory_log_campaign ON inventory_log(campaign_id, id);
 # While this is a prototype there are no migrations: a schema change edits
 # SCHEMA and bumps the version, and if the data in the one deployment is worth
 # keeping, a step from the version before goes in UPGRADES until it has run.
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 27
 
 # Steps that bring the deployed database up to SCHEMA_VERSION, keyed by the
 # version they start from. Delete each once the deployment has taken it.
@@ -490,8 +491,8 @@ SCHEMA_VERSION = 26
 # dependents cascading away; references are checked afterwards.
 # A step is SQL, or a function that takes the connection (inside the step's transaction).
 UPGRADES: dict[int, str | Callable[[sqlite3.Connection], None]] = {
-    # 25: a book fact can be moved to another entity, and stays there when the book is applied again.
-    25: "ALTER TABLE facts ADD COLUMN moved INTEGER NOT NULL DEFAULT 0;",
+    # 26: an invite can be for a character, which whoever uses it then plays.
+    26: "ALTER TABLE invites ADD COLUMN character_id INTEGER REFERENCES characters(id) ON DELETE CASCADE;",
 }
 
 
@@ -1529,6 +1530,12 @@ class Store:
         if before["name"] != sheet["name"]:
             self._world(before["campaign_id"]).rename_character(entity_id, sheet["name"])
         self._nicknames(character_id, sheet)
+
+    def set_character_owner(self, character_id: int, owner_id: int | None) -> None:
+        """Who plays a character: they (and the DMs) change its sheet. None: nobody, so the table looks after it."""
+        with self.conn:
+            self.conn.execute("UPDATE characters SET owner_id = ?, updated_at = ? WHERE id = ?",
+                              (owner_id, now(), character_id))
 
     def keep_sheet_here(self, character_id: int) -> None:
         """A mirrored sheet becomes the app's own: refreshes stop, and edits here are the sheet."""

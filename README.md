@@ -244,9 +244,16 @@ localhost without it, unless you pass `--no-auth`. With sign-in on:
   Renaming the sheet renames the entry and keeps the old name as an alias.
   Taking a character to another campaign (a sequel, a one-shot) copies it
   with **Copy to campaign…**: the copy changes on its own and links back
-  to the original. A new character is made on the Party tab, under
-  **+ Add a character**: by name, from a JSON sheet, from a scan or PDF
-  of a paper one, or copied from another of your campaigns.
+  to the original. On the Party tab, **+ Create a character** starts a
+  blank sheet (named as it's made), and **Import a character** reads one in:
+  from D&D Beyond, a scan or PDF of a paper sheet, a character file exported
+  from the app, or another of your campaigns; or adds one whose sheet is kept
+  elsewhere.
+- **Who plays each character** is the campaign owners' to say (with
+  sign-in on): on a character's page, **Change** gives them to a member, or
+  to nobody (the table's), or makes an invite link for them: whoever takes
+  it joins as a player and plays them. Whoever makes a character plays it
+  until then.
 - **Sheet numbers are worked out from their parts**, so they follow the
   character: raise Strength and every Strength attack, check and save
   goes up; level up and everything proficient does. An attack is its
@@ -274,15 +281,17 @@ localhost without it, unless you pass `--no-auth`. With sign-in on:
   it (Gauntlets of Ogre Power). Nicknames become the world entry's
   aliases. Sheets saved before this
   keep their numbers as flat amounts until edited.
-- **Sheets can be kept elsewhere.** A party member who uses D&D Beyond or
-  paper is added with "Their sheet is kept elsewhere" (and a link, if it's
-  online). Their page shows where the sheet is and what they carry; the
-  inventory, claiming, the world and recaps treat them like anyone else, and
-  "Start a sheet here instead" keeps everything they carry. A character
+- **Sheets can be kept elsewhere.** A party member who uses paper or
+  another site is added with **Keep their sheet elsewhere**, under Import (and
+  a link, if it's online). Their page shows where the sheet is and what they
+  carry; the inventory, claiming, the world and recaps treat them like anyone
+  else. **Import their sheet** there reads it in later, the same ways as a
+  new one (or starts a blank one): what the party's inventory has for them
+  stays, and only if it has nothing does what the sheet says they carry come in. A character
   nobody here plays is the table's: anyone in the campaign can look after
   what they carry. Encounters count them toward the party's size.
-- **Sheets on D&D Beyond can be mirrored.** On the page of a character whose
-  sheet is on D&D Beyond, **Read their sheet from D&D Beyond** fetches it if
+- **Sheets on D&D Beyond can be mirrored.** Importing from D&D Beyond (a new
+  character, or one whose sheet was kept elsewhere) fetches it if
   it's public there; if not, someone who can see it opens its data link in
   their signed-in browser and pastes it. The app then shows D&D Beyond's
   numbers (its equipped items count, as they do there) and **Read it again**
@@ -358,9 +367,9 @@ localhost without it, unless you pass `--no-auth`. With sign-in on:
   (`spells`, `define_spell`). The SRD's spells are built into
   `srd_rules.json` from [5e-database](https://github.com/5e-bits/5e-database),
   which has the ones the SRD markdown is missing.
-- **Paper sheets can be scanned in.** On the Party tab, **From a scan or
-  PDF…** takes a photo or PDF of a filled-in sheet; Claude reads it into a
-  new character (`CAMPAIGN_SHEET_MODEL`, default `CAMPAIGN_MODEL`) and lists
+- **Paper sheets can be scanned in.** Importing **From a paper sheet** takes
+  a photo or PDF of a filled-in sheet; Claude reads it into a new character
+  (or the sheet of one kept elsewhere) (`CAMPAIGN_SHEET_MODEL`, default `CAMPAIGN_MODEL`) and lists
   anything it couldn't make out in the sheet's notes, so you can correct
   those by hand. It records numbers as parts, and lists anywhere the
   parts don't add up to what the sheet prints. While reading, it can search the campaign's reference

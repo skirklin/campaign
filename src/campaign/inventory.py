@@ -578,6 +578,16 @@ class Inventory:
         if coins := {k: v for k, v in self._check_coins(currency).items() if v > 0}:
             self.coin(holder_id, coins, reason)
 
+    def bring_in_unless_tracked(self, holder_id: int, items: list[Item], currency: dict[str, int],
+                                reason: str = "") -> bool:
+        """A sheet read in for a character whose sheet was kept elsewhere: what it says they carry comes in
+        only if nothing is tracked for them yet. What's tracked already is the party's record and stays.
+        Whether it came in."""
+        if self.holdings(holder_id) or any(self.purse(holder_id).values()):
+            return False
+        self.bring_in(holder_id, items, currency, reason)
+        return True
+
     def release(self, holder_id: int, reason: str = "") -> None:
         """Someone leaves the party's books (a deleted character): what they had goes back to the party."""
         for h in self.holdings(holder_id):

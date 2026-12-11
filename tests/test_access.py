@@ -294,3 +294,50 @@ def test_characters_whose_sheets_are_kept_elsewhere(site):
     started = alice.post(f"/api/characters/{agrippa}/sheet").json()
     assert started["sheet"]["name"] == "Agrippa the Bold" and started["inventory"]["items"][0]["name"] == "Shield of Volkan"
     assert alice.post(f"/api/characters/{agrippa}/sheet").status_code == 409
+
+
+def test_the_campaigns_owners_decide_who_plays_each_character(site):
+    """A character made by the DM can be given to a member, or to whoever takes an invite made for it."""
+    dm, _ = setup_campaign(site)
+    alice, _, _ = join(site, dm, "alice@example.com")
+    members = {m["email"]: m["user_id"] for m in dm.get("/api/campaigns/strahd/members").json()["members"]}
+    ireth = dm.post("/api/characters", json={"name": "Ireth", "campaign": "strahd"}).json()
+    assert ireth["player"]["email"] == "dm@example.com" and ireth["can_assign"]
+    cid = ireth["id"]
+    # Owners only, and only to someone in the campaign.
+    assert alice.get(f"/api/characters/{cid}").json()["can_assign"] is False
+    assert alice.put(f"/api/characters/{cid}/player", json={"user_id": members["alice@example.com"]}).status_code == 403
+    assert alice.post(f"/api/characters/{cid}/invite", json={}).status_code == 403
+    outsider = site.user("out@example.com")
+    assert outsider.get(f"/api/characters/{cid}").status_code == 404
+    s = Store(site.db)
+    out_id = Accounts(s).user_by_email("out@example.com")["id"]
+    s.close()
+    assert dm.put(f"/api/characters/{cid}/player", json={"user_id": out_id}).status_code == 422
+    # Given to Alice: hers to change now, and the card says who plays it.
+    r = dm.put(f"/api/characters/{cid}/player", json={"user_id": members["alice@example.com"]}).json()
+    assert r["player"]["email"] == "alice@example.com"
+    assert alice.get(f"/api/characters/{cid}").json()["can_edit"]
+    card = next(c for c in alice.get("/api/campaigns/strahd/characters").json() if c["id"] == cid)
+    assert card["player"]["email"] == "alice@example.com" and card["mine"]
+    # Nobody's: the table looks after it.
+    assert dm.put(f"/api/characters/{cid}/player", json={"user_id": None}).json()["owned"] is False
+
+    # An invite for the character: whoever takes it joins as a player and plays it.
+    r = dm.post(f"/api/characters/{cid}/invite", json={"email": "bob@example.com"})
+    assert r.status_code == 201, r.text
+    assert r.json()["invite"]["character_name"] == "Ireth" and r.json()["invite"]["max_uses"] == 1
+    pending = dm.get("/api/campaigns/strahd/invites").json()
+    assert [(i["email"], i["character_name"]) for i in pending] == [("bob@example.com", "Ireth")]
+    bob = site.browser()
+    token = invite_path(r.json()["url"]).rsplit("/", 1)[1]
+    assert site.sign_in(bob, "bob@example.com", invite=token).headers["location"] == "/#/campaigns/strahd"
+    assert [(c["slug"], c["role"]) for c in bob.get("/api/campaigns").json()] == [("strahd", "player")]
+    mine = bob.get(f"/api/characters/{cid}").json()
+    assert mine["can_edit"] and mine["player"]["email"] == "bob@example.com"
+
+    # A member given a link for a character takes it too.
+    r = dm.post(f"/api/characters/{cid}/invite", json={}).json()
+    assert alice.get(invite_path(r["url"])).headers["location"] == "/#/campaigns/strahd"
+    assert dm.get(f"/api/characters/{cid}").json()["player"]["email"] == "alice@example.com"
+    assert alice.get(invite_path(r["url"])).status_code == 303  # used, but she's in: no harm

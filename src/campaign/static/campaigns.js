@@ -3,7 +3,7 @@
 
 import { api, h, toast, enc, whoami, canEdit, live, streamPost, sessionNames, checkClaude, busy, installBanner } from "./util.js";
 import { membersTab } from "./people.js";
-import { characterCard, newCharacterForm } from "./sheet.js";
+import { addCharacter, characterCard } from "./sheet.js";
 import { InventoryView } from "./inventory.js";
 import { renderMarkdown, inline, statBlockFromData } from "./markdown.js";
 import { encounterFence, encountersTab } from "./encounter.js";
@@ -426,53 +426,20 @@ async function partyTab(c) {
         job.result.unreadable.length ? h("span.muted", ` · some things weren't clear; they're listed in the sheet's notes`) : "")),
     onFinish: async () => renderParty(await api("GET", `${base}/characters`)),
   });
-  // Your characters elsewhere, which can be copied into this campaign.
-  const elsewhere = mine.filter((x) => x.mine && x.campaign.slug !== c.slug);
-  const pick = h("select", { "aria-label": "Character to copy" },
-    elsewhere.map((x) => h("option", { value: x.id }, `${x.name} (${x.campaign.name})`)));
-  const copyForm = h("form.inline-form", {
-    onsubmit: async (e) => {
-      e.preventDefault();
-      try {
-        const r = await api("POST", `/api/characters/${pick.value}/copy`, { campaign: c.slug });
-        location.hash = `#/characters/${r.id}`;
-      } catch (err) {
-        toast(err.message, true);
-      }
-    },
-  }, h("span.muted", "Or bring one of yours from another campaign (a separate copy):"), pick, h("button", { type: "submit" }, "Copy here"));
+  // Reading a scan into a new character: a job, shown above.
+  const scan = async (file) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    jobs.watch({ id: (await api("POST", `${base}/characters/from-scan`, fd)).job });
+  };
   const inventory = new InventoryView(c.slug);
   return h("div",
     cards,
     jobs.el,
-    h("details.add-panel", { open: party.length === 0 }, h("summary", "+ Add a character"),
-      h("div.add-character",
-        newCharacterForm(c),
-        scanForm(c, jobs),
-        elsewhere.length > 0 && copyForm)),
+    // Your characters in other campaigns can be copied into this one.
+    addCharacter(c, { scan, copyable: mine.filter((x) => x.mine && x.campaign.slug !== c.slug) }),
     h("div.inventory-wrap", inventory.el),
   );
-}
-
-// Upload a scan or PDF of a paper sheet; Claude reads it into a new character, in the background.
-function scanForm(c, jobs) {
-  const file = h("input", { type: "file", accept: ".pdf,.png,.jpg,.jpeg,.webp", hidden: true });
-  const btn = h("button", { type: "button", onclick: () => file.click() }, "From a scan or PDF…");
-  file.addEventListener("change", async () => {
-    const fd = new FormData();
-    fd.append("file", file.files[0]);
-    busy(btn, true);
-    try {
-      jobs.watch({ id: (await api("POST", `/api/campaigns/${c.slug}/characters/from-scan`, fd)).job });
-    } catch (err) {
-      toast(err.message, true);
-    }
-    busy(btn, false);
-    file.value = "";
-  });
-  return h("p.inline-form", btn, file,
-    h("span.muted.small", "A photo or PDF of a paper sheet. The assistant reads it into a new character you can then "
-      + "correct; it takes a minute or two and carries on if you leave the page."));
 }
 
 // -- sessions as pages -------------------------------------------------------------
@@ -747,8 +714,9 @@ const JOB_STATES = { wanted: "Queued", running: "Running", done: "Done", failed:
 // (watch), and ones started elsewhere that the live stream reports. `owner` is
 // an element of the tab, so the stream closes when the tab goes away.
 // opts: title(job), result(job) -> element, onFinish(job), anyone (whether
-// people who can't edit may retry and cancel: their own jobs, say).
-function jobList(c, kind, initial, owner, opts) {
+// people who can't edit may retry and cancel: their own jobs, say), only(job)
+// (which of the ones started elsewhere belong here).
+export function jobList(c, kind, initial, owner, opts) {
   const el = h("div.jobs");
   const panels = new Map();
   const watch = (job) => {
@@ -760,7 +728,7 @@ function jobList(c, kind, initial, owner, opts) {
   initial.forEach(watch);
   live(c.slug, owner, {
     job: (job) => {
-      if (job.kind !== kind) return;
+      if (job.kind !== kind || (opts.only && !opts.only(job))) return;
       if (!panels.has(job.id) && (job.state === "wanted" || job.state === "running")) watch(job);  // started elsewhere
       panels.get(job.id)?.update(job);
     },

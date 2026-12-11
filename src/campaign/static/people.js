@@ -68,7 +68,8 @@ export function pendingInvites(listUrl, revokeUrl) {
         h("tr", h("th", "For"), h("th", "Grants"), h("th", "Used"), h("th", "Expires"), h("th")),
         invites.map((i) => h("tr",
           h("td", i.email || "anyone with the link"),
-          h("td", i.role ? `${ROLE_LABEL[i.role]}, ${i.access}` : "app access"),
+          h("td", i.role ? `${ROLE_LABEL[i.role]}, ${i.access}` : "app access",
+            i.character_name && h("div.muted.small", `to play ${i.character_name}`)),
           h("td", `${i.uses}/${i.max_uses}`),
           h("td", i.expires_at.slice(0, 10)),
           h("td", h("button.icon", {
